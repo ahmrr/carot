@@ -132,6 +132,44 @@ def verify_image(build):
     print("SD partition table, root UUID, boot files, kernel module and enclave package passed")
 
 
+def verify_flash(bit_path, mcs_path):
+    bit = bit_path.read_bytes()
+    pos = 2 + int.from_bytes(bit[:2], "big")
+    check(bit[pos:pos+2] == b"\x00\x01", "Invalid Xilinx bitstream header")
+    pos += 2
+    fields = {}
+    for tag in b"abcd":
+        check(bit[pos] == tag, "Invalid Xilinx bitstream metadata")
+        size = int.from_bytes(bit[pos+1:pos+3], "big")
+        fields[tag] = bit[pos+3:pos+3+size].rstrip(b"\x00")
+        pos += 3 + size
+    check(fields[ord("b")] == b"7a100tcsg324", "Bitstream targets the wrong FPGA")
+    check(bit[pos:pos+1] == b"e", "Missing FPGA configuration data")
+    size = int.from_bytes(bit[pos+1:pos+5], "big")
+    payload = memoryview(bit)[pos+5:]
+    check(size == len(payload) and 0 < size <= 16*1024*1024, "Invalid flash payload size")
+    base, written, ended = 0, 0, False
+    with mcs_path.open() as stream:
+        for line in stream:
+            check(not ended and line.startswith(":"), "Invalid MCS record")
+            record = bytes.fromhex(line[1:])
+            check(len(record) >= 5 and len(record) == record[0]+5 and sum(record) % 256 == 0,
+                  "MCS checksum error")
+            address = int.from_bytes(record[1:3], "big")
+            kind, data = record[3], record[4:-1]
+            if kind == 0:
+                check(base + address == written and payload[written:written+len(data)] == data,
+                      "MCS contents differ from the bitstream")
+                written += len(data)
+            elif kind in (2, 4):
+                check(address == 0 and len(data) == 2, "Invalid MCS base address")
+                base = int.from_bytes(data, "big") << (4 if kind == 2 else 16)
+            else:
+                check(kind == 1 and address == 0 and not data, "Unexpected MCS record type")
+                ended = True
+    check(ended and written == size, "Incomplete flash image")
+
+
 def verify_fpga(build):
     out = build / "out"
     elf_sections((out/"bootrom.elf").read_bytes())
@@ -140,15 +178,7 @@ def verify_fpga(build):
     dts = (out/"system-arty-a7-100t.dts").read_text()
     check(all(s in dts for s in ['secure-status = "okay"', 'microchip,mcp25625', 'clock-frequency = <50000000>']),
           "Device tree does not describe the protected CAN board")
-    with (out/"carot.bit").open("rb") as stream:
-        check(b"7a100tcsg324" in stream.read(512), "Bitstream targets the wrong FPGA")
-    last = None
-    with (out/"carot.mcs").open() as stream:
-        for line in stream:
-            check(line.startswith(":"), "Invalid MCS record")
-            last = bytes.fromhex(line[1:])
-            check(len(last) == last[0]+5 and sum(last) % 256 == 0, "MCS checksum error")
-    check(last == bytes.fromhex("00000001ff"), "Missing MCS end record")
+    verify_flash(out/"carot.bit", out/"carot.mcs")
     timing = (out/"timing.rpt").read_text()
     check("All user specified timing constraints are met." in timing, "Routed design failed timing, see timing.rpt")
     drc = (out/"drc.rpt").read_text()
