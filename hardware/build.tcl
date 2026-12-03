@@ -1,4 +1,9 @@
 # Synthesize and route the generated project. Keep completed IP runs when retrying.
+proc synthesized {run} {
+    set status [get_property STATUS $run]
+    return [expr {[string match "*Complete*" $status] || $status eq "Using cached IP results"}]
+}
+
 proc build_carot {} {
     set out $::env(CAROT_OUT)
     set name arty-a7-100t-riscv
@@ -14,10 +19,10 @@ proc build_carot {} {
         }
     }
     set rocket [get_runs -quiet riscv_RocketChip_0_synth_1]
-    if {[llength $rocket] && ![string match "*Complete*" [get_property STATUS $rocket]]} {
+    if {[llength $rocket] && ![synthesized $rocket]} {
         launch_runs $rocket -jobs 1
         wait_on_run $rocket
-        if {![string match "*Complete*" [get_property STATUS $rocket]]} {
+        if {![synthesized $rocket]} {
             error "Rocket synthesis failed: [get_property STATUS $rocket]"
         }
     }
