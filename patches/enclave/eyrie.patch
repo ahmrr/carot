@@ -1,0 +1,1231 @@
+diff --git a/runtime/call/sbi.c b/runtime/call/sbi.c
+--- a/runtime/call/sbi.c
++++ b/runtime/call/sbi.c
+@@ -85,4 +85,14 @@
+ uintptr_t
+ sbi_release_mmio(uintptr_t dev_string) {
+   return SBI_CALL_1(SBI_EXT_EXPERIMENTAL_KEYSTONE_ENCLAVE, SBI_SM_RELEASE_MMIO, dev_string);
+-}
+\ No newline at end of file
++}
++
++uintptr_t
++sbi_enable_isr(uint8_t enable) {
++  return SBI_CALL_1(SBI_EXT_EXPERIMENTAL_KEYSTONE_ENCLAVE, SBI_SM_ENABLE_ISR, enable);
++}
++
++uintptr_t
++sbi_set_isr_key(uint32_t key) {
++  return SBI_CALL_1(SBI_EXT_EXPERIMENTAL_KEYSTONE_ENCLAVE, SBI_SM_SET_ISR_KEY, key);
++}
+diff --git a/runtime/call/syscall.c b/runtime/call/syscall.c
+--- a/runtime/call/syscall.c
++++ b/runtime/call/syscall.c
+@@ -214,12 +214,13 @@
+     break;
+ 
+   case(RUNTIME_SYSCALL_CLAIM_MMIO):
++    // print_strace("[runtime] Handling MMIO syscall\n");
+     if(arg1 > sizeof(rt_copy_buffer_1)) {
+       ret = -1;
+       break;
+     }
+ 
+-    uintptr_t devstr_claim_pa = kernel_va_to_pa(rt_copy_buffer_1);
++    uintptr_t devstr_claim_pa = translate((uintptr_t) rt_copy_buffer_1);
+     copy_from_user(rt_copy_buffer_1, (void *) arg0, arg1);
+ 
+     ret = sbi_claim_mmio(devstr_claim_pa);
+@@ -239,7 +240,7 @@
+       break;
+     }
+ 
+-    uintptr_t devstr_release_pa = kernel_va_to_pa(rt_copy_buffer_1);
++    uintptr_t devstr_release_pa = translate((uintptr_t) rt_copy_buffer_1);
+     copy_from_user(rt_copy_buffer_1, (void *) arg0, arg1);
+ 
+ #ifdef USE_DRIVERS
+@@ -248,6 +249,14 @@
+ #endif
+ 
+     ret = sbi_release_mmio(devstr_release_pa);
++    break;
++    
++  case (RUNTIME_SYSCALL_ENABLE_ISR):
++    ret = sbi_enable_isr((uint8_t)arg0);
++    break;
++      
++  case (RUNTIME_SYSCALL_SET_ISR_KEY):
++    ret = sbi_set_isr_key((uint32_t)arg0);
+     break;
+ 
+ #ifdef USE_LINUX_SYSCALL
+@@ -307,6 +316,7 @@
+   case(SYS_read):
+ #ifdef USE_DRIVERS
+     ret = drivers_read_override((int)arg0, (void *)arg1, (size_t)arg2);
++    print_strace("[runtime] handled driver read syscall\n");
+ #else
+     ret = io_syscall_read((int)arg0, (void*)arg1, (size_t)arg2);
+ #endif
+diff --git a/runtime/drivers/CMakeLists.txt b/runtime/drivers/CMakeLists.txt
+--- a/runtime/drivers/CMakeLists.txt
++++ b/runtime/drivers/CMakeLists.txt
+@@ -1,3 +1,3 @@
+ 
+-set(DRIVER_SOURCES drivers.c serial.c)
++set(DRIVER_SOURCES drivers.c serial.c spi_can.c)
+ add_library(rt_drivers OBJECT ${DRIVER_SOURCES})
+diff --git a/runtime/drivers/drivers.c b/runtime/drivers/drivers.c
+--- a/runtime/drivers/drivers.c
++++ b/runtime/drivers/drivers.c
+@@ -36,6 +36,7 @@
+ #endif
+ 
+ driver* get_driver_from_name(char* name) {
++  print_strace("[runtime] Requested driver for %s; searching from %p to %p\n", name, (void *)drivers_head, (void *)drivers_tail);
+   // Get a local copy of the name so we can change it if we need
+   int i;
+   char name_local[DRIVER_NAME_MAX_LEN] = {0};
+@@ -52,10 +53,14 @@
+   }
+ 
+   for (driver* curr_driver = drivers_head; curr_driver < drivers_tail; curr_driver += 1) {
++    print_strace("          Checking %s\n", curr_driver->name);
+     if (strcmp(name_local, curr_driver->name) == 0) {
+       return curr_driver;
+     }
+   }
++  
++  print_strace("          Couldn't find a matching driver\n");
++  
+   return NULL;
+ }
+ 
+@@ -84,12 +89,17 @@
+ }
+ 
+ uintptr_t drivers_openat_override(int dirfd, char* path, int flags, mode_t mode) {
++  char driver_name[DRIVER_NAME_MAX_LEN];
++  copy_from_user((void*)driver_name, (void*)path, DRIVER_NAME_MAX_LEN);
++  print_strace("[runtime] Requested fd for %s starting at EYRIE_FD_OFFSET=%d\n", driver_name, EYRIE_FD_OFFSET);
+   if (dirfd == EYRIE_DEVICES_DIRFD) {
+-    char driver_name[DRIVER_NAME_MAX_LEN];
+-    copy_from_user((void*)driver_name, (void*)path, DRIVER_NAME_MAX_LEN);
+-
+     driver* matching_driver = get_driver_from_name(driver_name);
+-    if (matching_driver == NULL) return -1;
++    if (matching_driver == NULL) {
++   	print_strace("          Couldn't find a matching driver\n");
++    	return -1;
++    }
++    
++    print_strace("          Found driver %s\n", matching_driver->name);
+ 
+     // find the first open fd node slot
+     for (int fd = 0; fd < FD_COUNT; fd += 1) {
+diff --git a/runtime/include/call/sbi.h b/runtime/include/call/sbi.h
+--- a/runtime/include/call/sbi.h
++++ b/runtime/include/call/sbi.h
+@@ -32,5 +32,9 @@
+ sbi_claim_mmio(uintptr_t dev_string);
+ uintptr_t
+ sbi_release_mmio(uintptr_t dev_string);
++uintptr_t
++sbi_enable_isr(uint8_t enable);
++uintptr_t
++sbi_set_isr_key(uint32_t key);
+ 
+ #endif
+diff --git a/runtime/include/call/syscall.h b/runtime/include/call/syscall.h
+--- a/runtime/include/call/syscall.h
++++ b/runtime/include/call/syscall.h
+@@ -18,7 +18,7 @@
+                                     size_t data_len);
+ 
+ // Define this to enable printing of a large amount of syscall information
+-//#define USE_INTERNAL_STRACE 1
++// # define USE_INTERNAL_STRACE 1
+ 
+ #ifdef USE_INTERNAL_STRACE
+ #define print_strace printf
+diff --git a/runtime/include/drivers/spi.h b/runtime/include/drivers/spi.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/include/drivers/spi.h
+@@ -0,0 +1,141 @@
++#pragma once
++
++#define XILINX_SPI_MAX_CS	32
++
++#define XILINX_SPI_NAME "xilinx_spi"
++
++/* Register definitions as per "OPB Serial Peripheral Interface (SPI) (v1.00e)
++ * Product Specification", DS464
++ */
++#define XSPI_CR_OFFSET		0x60	/* Control Register */
++
++#define XSPI_CR_LOOP		0x01
++#define XSPI_CR_ENABLE		0x02
++#define XSPI_CR_MASTER_MODE	0x04
++#define XSPI_CR_CPOL		0x08
++#define XSPI_CR_CPHA		0x10
++#define XSPI_CR_MODE_MASK	(XSPI_CR_CPHA | XSPI_CR_CPOL | \
++				 XSPI_CR_LSB_FIRST | XSPI_CR_LOOP)
++#define XSPI_CR_TXFIFO_RESET	0x20
++#define XSPI_CR_RXFIFO_RESET	0x40
++#define XSPI_CR_MANUAL_SSELECT	0x80
++#define XSPI_CR_TRANS_INHIBIT	0x100
++#define XSPI_CR_LSB_FIRST	0x200
++
++#define XSPI_SR_OFFSET		0x64	/* Status Register */
++
++#define XSPI_SR_RX_EMPTY_MASK	0x01	/* Receive FIFO is empty */
++#define XSPI_SR_RX_FULL_MASK	0x02	/* Receive FIFO is full */
++#define XSPI_SR_TX_EMPTY_MASK	0x04	/* Transmit FIFO is empty */
++#define XSPI_SR_TX_FULL_MASK	0x08	/* Transmit FIFO is full */
++#define XSPI_SR_MODE_FAULT_MASK	0x10	/* Mode fault error */
++
++#define XSPI_TXD_OFFSET		0x68	/* Data Transmit Register */
++#define XSPI_RXD_OFFSET		0x6c	/* Data Receive Register */
++
++#define XSPI_SSR_OFFSET		0x70	/* 32-bit Slave Select Register */
++
++/* Register definitions as per "OPB IPIF (v3.01c) Product Specification", DS414
++ * IPIF registers are 32 bit
++ */
++#define XIPIF_V123B_DGIER_OFFSET	0x1c	/* IPIF global int enable reg */
++#define XIPIF_V123B_GINTR_ENABLE	0x80000000
++
++#define XIPIF_V123B_IISR_OFFSET		0x20	/* IPIF interrupt status reg */
++#define XIPIF_V123B_IIER_OFFSET		0x28	/* IPIF interrupt enable reg */
++
++#define XSPI_INTR_MODE_FAULT		0x01	/* Mode fault error */
++#define XSPI_INTR_SLAVE_MODE_FAULT	0x02	/* Selected as slave while
++						 * disabled */
++#define XSPI_INTR_TX_EMPTY		0x04	/* TxFIFO is empty */
++#define XSPI_INTR_TX_UNDERRUN		0x08	/* TxFIFO was underrun */
++#define XSPI_INTR_RX_FULL		0x10	/* RxFIFO is full */
++#define XSPI_INTR_RX_OVERRUN		0x20	/* RxFIFO was overrun */
++#define XSPI_INTR_TX_HALF_EMPTY		0x40	/* TxFIFO is half empty */
++
++#define XIPIF_V123B_RESETR_OFFSET	0x40	/* IPIF reset register */
++#define XIPIF_V123B_RESET_MASK		0x0a	/* the value to write */
++
++/* Number of bits per word */
++#define XSPI_ONE_BITS_PER_WORD 1
++#define XSPI_TWO_BITS_PER_WORD 2
++#define XSPI_FOUR_BITS_PER_WORD 4
++
++/* Number of data lines used to receive */
++#define XSPI_RX_ONE_WIRE	1
++#define XSPI_RX_FOUR_WIRE	4
++
++/* Auto suspend timeout in milliseconds */
++#define SPI_AUTOSUSPEND_TIMEOUT		3000
++
++/* Command used for Dummy read Id */
++#define SPI_READ_ID		0x9F
++
++static inline void __raw_writeb(uint8_t val, volatile void *addr)
++{
++	__asm__ volatile("sb %0, 0(%1)" : : "r"(val), "r"(addr));
++}
++
++static inline void __raw_writew(uint16_t val, volatile void *addr)
++{
++	__asm__ volatile("sh %0, 0(%1)" : : "r"(val), "r"(addr));
++}
++
++static inline void __raw_writel(uint32_t val, volatile void *addr)
++{
++	__asm__ volatile("sw %0, 0(%1)" : : "r"(val), "r"(addr));
++}
++
++#if __riscv_xlen != 32
++static inline void __raw_writeq(uint64_t val, volatile void *addr)
++{
++	__asm__ volatile("sd %0, 0(%1)" : : "r"(val), "r"(addr));
++}
++#endif
++
++static inline uint8_t __raw_readb(const volatile void *addr)
++{
++	uint8_t val;
++
++	__asm__ volatile("lb %0, 0(%1)" : "=r"(val) : "r"(addr));
++	return val;
++}
++
++static inline uint16_t __raw_readw(const volatile void *addr)
++{
++	uint16_t val;
++
++	__asm__ volatile("lh %0, 0(%1)" : "=r"(val) : "r"(addr));
++	return val;
++}
++
++static inline uint32_t __raw_readl(const volatile void *addr)
++{
++	uint32_t val;
++
++	__asm__ volatile("lw %0, 0(%1)" : "=r"(val) : "r"(addr));
++	return val;
++}
++
++#if __riscv_xlen != 32
++static inline uint64_t __raw_readq(const volatile void *addr)
++{
++	uint64_t val;
++
++	__asm__ volatile("ld %0, 0(%1)" : "=r"(val) : "r"(addr));
++	return val;
++}
++#endif
++
++#define __io_br()	do {} while (0)
++#define __io_ar()	__asm__ __volatile__ ("fence i,r" : : : "memory");
++#define __io_bw()	__asm__ __volatile__ ("fence w,o" : : : "memory");
++#define __io_aw()	do {} while (0)
++
++#define readb(c)	({ uint8_t  __v; __io_br(); __v = __raw_readb(c); __io_ar(); __v; })
++#define readw(c)	({ uint16_t __v; __io_br(); __v = __raw_readw(c); __io_ar(); __v; })
++#define readl(c)	({ uint32_t __v; __io_br(); __v = __raw_readl(c); __io_ar(); __v; })
++
++#define writeb(v,c)	({ __io_bw(); __raw_writeb((v),(c)); __io_aw(); })
++#define writew(v,c)	({ __io_bw(); __raw_writew((v),(c)); __io_aw(); })
++#define writel(v,c)	({ __io_bw(); __raw_writel((v),(c)); __io_aw(); })
+diff --git a/runtime/drivers/spi_can.c b/runtime/drivers/spi_can.c
+new file mode 100644
+--- /dev/null
++++ b/runtime/drivers/spi_can.c
+@@ -0,0 +1,521 @@
++#include "spi/types.h"
++#include "spi/reg.h"
++#include "spi/spi.h"
++#include "spi/can.h"
++
++#include "drivers/drivers.h"
++#include "call/syscall.h"
++#include "util/string.h"
++#include "uaccess.h"
++#include "mm/mm.h"
++
++/*
++    spi0: spi@60040000 {
++        compatible = "xlnx,axi-quad-spi-3.2", "xlnx,xps-spi-2.00.a";
++        reg = <0x60040000 0x10000>;
++        interrupt-parent = <&{/soc/interrupt-controller@c000000}>;
++        interrupts = <4>;
++        is-decoded-cs = <0>;
++        num-cs = <1>;
++        status = "okay";
++
++        xlnx,num-ss-bits = <0x1>;
++
++        can0: can@0 {
++            compatible = "microchip,mcp25625";
++            interrupt-parent = <&{/soc/interrupt-controller@c000000}>;
++            interrupts = <5>;
++            spi-max-frequency = <10000000>;
++            reg = <0>;
++            clocks = <&osc>;
++        };
++    };
++*/
++
++void delay(int n)
++{
++    __asm__ __volatile__("rdcycle %0" : "=r"(n));
++}
++
++#define DELAY_MS(n) (delay(n * 1000000 / CLOCK_PERIOD_NS))
++
++/* For now, I assume and support only 1 SPI slave */
++
++struct xilinx_spi xspi = {
++    .regs = (void *)0x60040000,
++
++	.rx_buf = {0},
++    .tx_buf = {0},
++	.rx_buf_len = 0,
++	.tx_buf_len = 0,
++    .rx_num = 0,
++    .tx_num = 0,
++
++    .cs_num = 0,
++
++    .read_fn = xspi_read32,
++    .write_fn = xspi_write32,
++};
++
++struct mcp25625_can mcp = {
++    .rx_num = 0,
++    .tx_num = 0,
++
++    .rx_b0 = {0},
++    .rx_b1 = {0},
++    .rx_rollover = 0,
++};
++
++// static void xspi_enable(int enable)
++// {
++// 	u32 cr;
++
++// 	cr = xspi.read_fn(xspi.regs + XSPI_CR_OFFSET);
++// 	if (enable)
++// 		cr |= XSPI_CR_ENABLE;
++// 	else
++// 		cr &= ~XSPI_CR_ENABLE;
++// 	xspi.write_fn(cr, xspi.regs + XSPI_CR_OFFSET);
++// }
++
++static void xspi_transfer_inhibit(int inhibit)
++{
++	u32 cr;
++
++	cr = xspi.read_fn(xspi.regs + XSPI_CR_OFFSET);
++	if (inhibit)
++		cr |= XSPI_CR_TRANS_INHIBIT;
++	else
++		cr &= ~XSPI_CR_TRANS_INHIBIT;
++	xspi.write_fn(cr, xspi.regs + XSPI_CR_OFFSET);
++}
++
++static void xspi_slave_select(int select)
++{
++	u32 ssr;
++
++	ssr = 0xffffffff;
++	if (select)
++		ssr &= ~BIT(0);
++	xspi.write_fn(ssr, xspi.regs + XSPI_SSR_OFFSET);
++}
++
++static void xspi_init()
++{
++	u32 rr, cr, dgier; // tmp
++
++	/* Reset the SPI device */
++	rr = XIPIF_V123B_RESET_MASK;
++	xspi.write_fn(rr, xspi.regs + XIPIF_V123B_RESETR_OFFSET);
++
++	/* Deselect slave */
++	xspi_slave_select(0);
++
++	/* Disable interrupts */
++	dgier = 0;
++	xspi.write_fn(dgier, xspi.regs + XIPIF_V123B_DGIER_OFFSET);
++
++	/* Detect endianness */
++	// xspi.write_fn(XSPI_CR_LOOP, xspi.regs + XSPI_CR_OFFSET);
++	// tmp = xspi.read_fn(xspi.regs + XSPI_CR_OFFSET);
++	// tmp &= XSPI_CR_LOOP;
++	// if (tmp != XSPI_CR_LOOP)
++	// {
++	// 	print_strace("[driver] Detected big-endian IP");
++	// 	xspi.read_fn = xspi_read32_be;
++	// 	xspi.write_fn = xspi_write32_be;
++	// }
++
++	/* Set master mode and manual slave select, and enable */
++	cr = xspi.read_fn(xspi.regs + XSPI_CR_OFFSET);
++	cr |= XSPI_CR_MANUAL_SSELECT;
++	cr |= XSPI_CR_MASTER_MODE;
++	cr |= XSPI_CR_ENABLE;
++	cr |= XSPI_CR_RXFIFO_RESET;
++	cr |= XSPI_CR_TXFIFO_RESET;
++	cr &= ~XSPI_CR_CPHA;
++	cr &= ~XSPI_CR_CPOL;
++	xspi.write_fn(cr, xspi.regs + XSPI_CR_OFFSET);
++}
++
++static void xspi_transfer()
++{
++	u32 i;
++	u32 cr, sr;
++	
++	/* Reset RX and TX FIFOs */
++	cr = xspi.read_fn(xspi.regs + XSPI_CR_OFFSET);
++	cr |= XSPI_CR_RXFIFO_RESET;
++	cr |= XSPI_CR_TXFIFO_RESET;
++	xspi.write_fn(cr, xspi.regs + XSPI_CR_OFFSET);
++
++	/* Select slave 0 (active low) */
++	xspi_slave_select(1);
++
++	/* Enable master transaction inhibit */
++	xspi_transfer_inhibit(1);
++
++	/* Write TX */
++	for (i = 0; i < xspi.tx_buf_len; i++)
++		write8(xspi.tx_buf[i], xspi.regs + XSPI_TXD_OFFSET);
++	
++    xspi.tx_num += xspi.tx_buf_len;
++
++	// print_strace("         TX (%dB):", xspi.tx_buf_len);
++	// for (i = 0; i < xspi.tx_buf_len; i++)
++	// 	print_strace("\t%02hx", xspi.tx_buf[i]);
++	// print_strace("\n");
++
++	/* Disable master transaction inhibit */
++	xspi_transfer_inhibit(0);
++
++	/* Clear RX and TX */
++	memset(xspi.rx_buf, 0, xspi.rx_buf_len);
++	memset(xspi.tx_buf, 0, xspi.tx_buf_len);
++	xspi.rx_buf_len = 0;
++	xspi.tx_buf_len = 0;
++
++	/* Poll for response */
++	sr = xspi.read_fn(xspi.regs + XSPI_SR_OFFSET);
++	while (!(sr & XSPI_SR_TX_EMPTY_MASK))
++		sr = xspi.read_fn(xspi.regs + XSPI_SR_OFFSET);
++
++	/* Enable master transaction inhibit */
++	xspi_transfer_inhibit(1);
++
++	/* Read RX */
++	i = 0;
++	sr = xspi.read_fn(xspi.regs + XSPI_SR_OFFSET);
++	while (!(sr & XSPI_SR_RX_EMPTY_MASK))
++	{
++		xspi.rx_buf[i++] = read8(xspi.regs + XSPI_RXD_OFFSET);
++		sr = xspi.read_fn(xspi.regs + XSPI_SR_OFFSET);
++	}
++	xspi.rx_buf_len = i;
++
++    xspi.rx_num += xspi.rx_buf_len;
++
++	// print_strace("         RX (%dB):", xspi.rx_buf_len);
++	// for (i = 0; i < xspi.rx_buf_len; i++)
++	// 	print_strace("\t%02hx", xspi.rx_buf[i]);
++	// print_strace("\n");
++
++	/* Disable master transaction inhibit */
++	xspi_transfer_inhibit(0);
++
++	/* Deselect slave 0 (active low) */
++	xspi_slave_select(0);
++}
++
++static void mcp25625_reset()
++{
++	xspi.tx_buf[0] = INSTRUCTION_RESET;
++	xspi.tx_buf_len = 1;
++
++	xspi_transfer();
++
++	// print_strace("         RESET\n");
++}
++
++static u8 mcp25625_read_reg(u8 reg)
++{
++	xspi.tx_buf[0] = INSTRUCTION_READ;
++	xspi.tx_buf[1] = reg;
++    xspi.tx_buf[2] = 0;
++	xspi.tx_buf_len = 3;
++
++	xspi_transfer();
++	
++	// print_strace("         READ %02hx:\t%02hx\t%02hx\t%02hx\n", reg, xspi.rx_buf[0], xspi.rx_buf[1], xspi.rx_buf[2]);
++
++	return xspi.rx_buf[2];
++}
++
++static void mcp25625_write_reg(u8 reg, u8 val)
++{
++	xspi.tx_buf[0] = INSTRUCTION_WRITE;
++	xspi.tx_buf[1] = reg;
++	xspi.tx_buf[2] = val;
++	xspi.tx_buf_len = 3;
++
++	xspi_transfer();
++
++	// print_strace("         WRITE %02hx = %02hx\n", reg, val);
++}
++
++/*
++static void mcp25625_modify_reg(u8 reg, u8 mask, u8 val)
++{
++	xspi.tx_buf[0] = INSTRUCTION_BIT_MODIFY;
++	xspi.tx_buf[1] = reg;
++	xspi.tx_buf[2] = mask;
++	xspi.tx_buf[3] = val;
++	xspi.tx_buf_len = 4;
++
++	xspi_transfer();
++}
++*/
++
++static can_frame_t mcp25625_rx(int rx_buf)
++{
++	can_frame_t frame = {0};
++	u8 buf[SPI_TRANSFER_BUF_LEN];
++
++    xspi.tx_buf[RXBCTRL_OFF] = INSTRUCTION_READ_RXB(rx_buf);
++    xspi.tx_buf_len = SPI_TRANSFER_BUF_LEN;
++    xspi_transfer();
++    memcpy(buf, xspi.rx_buf, SPI_TRANSFER_BUF_LEN);
++
++	if (buf[RXBSIDL_OFF] & RXBSIDL_IDE) {
++		/* Extended ID format */
++		frame.can_id = CAN_EFF_FLAG;
++		frame.can_id |=
++			/* Extended ID part */
++			SET_BYTE(buf[RXBSIDL_OFF] & RXBSIDL_EID, 2) |
++			SET_BYTE(buf[RXBEID8_OFF], 1) |
++			SET_BYTE(buf[RXBEID0_OFF], 0) |
++			/* Standard ID part */
++			(((buf[RXBSIDH_OFF] << RXBSIDH_SHIFT) |
++			  (buf[RXBSIDL_OFF] >> RXBSIDL_SHIFT)) << 18);
++		/* Remote transmission request */
++		if (buf[RXBDLC_OFF] & RXBDLC_RTR)
++			frame.can_id |= CAN_RTR_FLAG;
++	} else {
++		/* Standard ID format */
++		frame.can_id =
++			(buf[RXBSIDH_OFF] << RXBSIDH_SHIFT) |
++			(buf[RXBSIDL_OFF] >> RXBSIDL_SHIFT);
++		if (buf[RXBSIDL_OFF] & RXBSIDL_SRR)
++			frame.can_id |= CAN_RTR_FLAG;
++	}
++
++	/* Data length */
++	frame.len = can_cc_dlc2len(buf[RXBDLC_OFF] & RXBDLC_LEN_MASK);
++	if (!(frame.can_id & CAN_RTR_FLAG))
++		memcpy(frame.data, buf + RXBDAT_OFF, frame.len);
++    
++    mcp.rx_num++;
++
++    return frame;
++}
++
++static void mcp25625_rx_poll()
++{
++    u8 intf;
++
++    intf = mcp25625_read_reg(CANINTF);
++
++    /* Wait for received message */
++    while (!(intf & CANINTF_RX0IF))
++        intf = mcp25625_read_reg(CANINTF);
++    
++    /* Read RXB0, and RXB1 if it has data */
++    mcp.rx_b0 = mcp25625_rx(0);
++    if (intf & CANINTF_RX1IF)
++    {
++        mcp.rx_b1 = mcp25625_rx(1);
++        mcp.rx_rollover = 1;
++    }
++}
++
++static void mcp25625_tx(can_frame_t frame, int tx_buf)
++{
++    u32 sid, eid, exide, rtr;
++
++	exide = (frame.can_id & CAN_EFF_FLAG) ? 1 : 0; /* Extended ID Enable */
++	if (exide)
++		sid = (frame.can_id & CAN_EFF_MASK) >> 18;
++	else
++		sid = frame.can_id & CAN_SFF_MASK; /* Standard ID */
++	eid = frame.can_id & CAN_EFF_MASK; /* Extended ID */
++	rtr = (frame.can_id & CAN_RTR_FLAG) ? 1 : 0; /* Remote transmission */
++
++    /* Send TX frame */
++	xspi.tx_buf[TXBCTRL_OFF] = INSTRUCTION_LOAD_TXB(tx_buf);
++	xspi.tx_buf[TXBSIDH_OFF] = sid >> SIDH_SHIFT;
++	xspi.tx_buf[TXBSIDL_OFF] = ((sid & SIDL_SID_MASK) << SIDL_SID_SHIFT) |
++		(exide << SIDL_EXIDE_SHIFT) |
++		((eid >> SIDL_EID_SHIFT) & SIDL_EID_MASK);
++	xspi.tx_buf[TXBEID8_OFF] = GET_BYTE(eid, 1);
++	xspi.tx_buf[TXBEID0_OFF] = GET_BYTE(eid, 0);
++	xspi.tx_buf[TXBDLC_OFF] = (rtr << DLC_RTR_SHIFT) | frame.len;
++	memcpy(xspi.tx_buf + TXBDAT_OFF, frame.data, frame.len);
++    xspi.tx_buf_len = TXBDAT_OFF + frame.len;
++	xspi_transfer();
++
++	/* use INSTRUCTION_RTS, to avoid "repeated frame problem" */
++	xspi.tx_buf[0] = INSTRUCTION_RTS(1 << tx_buf);
++    xspi.tx_buf_len = 1;
++	xspi_transfer();
++
++    mcp.tx_num++;
++}
++
++static void mcp25625_setup()
++{
++    /* Reset MCP25625, waiting the appropriate time for oscillator */
++    delay(MCP251X_OST_DELAY_CYCLES);
++    mcp25625_reset();
++    delay(MCP251X_OST_DELAY_CYCLES);
++
++	print_strace("[driver] CANCTRL:\t%08lx\n", mcp25625_read_reg(CANCTRL));
++
++	/* Set config rate and clock for CAN
++	 *  Bitrate TQ[ns] PrS PhS1 PhS2 SJW BRP  Bitrate  Error  SampP  SampP   Error  CNF1 CNF2 CNF3
++     *   125000    500   6    7    2   1   5   125000   0.0%  87.5%  87.5%   0.0%   0x04 0xb5 0x01 */
++	mcp25625_write_reg(CNF1, 0x04);
++	mcp25625_write_reg(CNF2, 0xb5);
++	mcp25625_write_reg(CNF3, 0x01);
++
++	print_strace("[driver] CNF1:\t%08lx\n", mcp25625_read_reg(CNF1));
++	print_strace("[driver] CNF2:\t%08lx\n", mcp25625_read_reg(CNF2));
++	print_strace("[driver] CNF3:\t%08lx\n", mcp25625_read_reg(CNF3));
++
++	/* Set CAN receive message type and rollover */
++	mcp25625_write_reg(RXBCTRL(0),
++		RXBCTRL_BUKT | RXBCTRL_RXM0 | RXBCTRL_RXM1);
++	mcp25625_write_reg(RXBCTRL(1),
++		RXBCTRL_RXM0 | RXBCTRL_RXM1);
++
++    print_strace("[driver] RXBCTRL0:\t%08lx\n", mcp25625_read_reg(RXBCTRL(0)));
++	print_strace("[driver] RXBCTRL1:\t%08lx\n", mcp25625_read_reg(RXBCTRL(1)));
++	
++	/* Set CAN mode to normal and wait for it to happen */
++	mcp25625_write_reg(CANCTRL, CANCTRL_REQOP_NORMAL);
++	// mcp25625_stat_poll(CANCTRL_REQOP_NORMAL);
++}
++
++/* Eapp-driver interface */
++
++static int driver_init()
++{
++    print_strace("[driver] Initializing SPI CAN device\n");
++
++	void *reg_base = (void *)map_anywhere_with_dynamic_page_table((uintptr_t)(xspi.regs), 0x10000);
++
++	print_strace("[driver] Mapped memory: 0x%016lx -> 0x%016lx\n", reg_base, xspi.regs);
++
++	xspi.regs = reg_base;
++
++	/* May need IP endianness detection code here */
++
++    xspi_init();
++
++    print_strace("[driver] Initialized SPI HW\n");
++
++	print_strace(
++			"{\n"
++            "    .regs = %p,\n"
++            "    .rx_buf = %p,\n"
++            "    .tx_buf = %p,\n"
++            "    .rx_buf_len = %d,\n"
++            "    .tx_buf_len = %d,\n"
++            "    .cs_num = %d,\n"
++            "    .read_fn = %p,\n"
++            "    .write_fn = %p,\n"
++            "};\n",
++            xspi.regs,
++            xspi.rx_buf,
++            xspi.tx_buf,
++            xspi.rx_buf_len,
++            xspi.tx_buf_len,
++            xspi.cs_num,
++            (void*)xspi.read_fn,
++            (void*)xspi.write_fn);
++	
++	print_strace("[driver] SPICR: \t%08lx\n", xspi.read_fn(xspi.regs + XSPI_CR_OFFSET));
++	print_strace("[driver] SPISR: \t%08lx\n", xspi.read_fn(xspi.regs + XSPI_SR_OFFSET));
++	print_strace("[driver] SPISSR:\t%08lx\n", xspi.read_fn(xspi.regs + XSPI_SSR_OFFSET));
++
++    // while (1) {
++    //     mcp25625_reset();
++    //     mcp25625_write_reg(CANCTRL, CANCTRL_REQOP_CONF);
++    //     print_strace("[driver] CANCTRL:\t%08lx\n", mcp25625_read_reg(CANCTRL));
++    //     for (int _ = 0; _ < 100000; _++);
++    // }
++
++	// print_strace("[driver] CANCTRL before init:\t%08lx\n", mcp25625_read_reg(CANCTRL));
++
++	mcp25625_setup();
++
++	print_strace("[driver] Initialized CAN HW\n");
++	print_strace("[driver] CANCTRL:\t%08lx\n", mcp25625_read_reg(CANCTRL));
++	print_strace("[driver] CANSTAT:\t%08lx\n", mcp25625_read_reg(CANSTAT));
++    print_strace("[driver] CANINTF:\t%08lx\n", mcp25625_read_reg(CANINTF));
++
++    // for (int i = 1; i <= 10; i++)
++    // {
++    //     can_frame_t frame = {
++    //         .can_id     = i,
++    //         .len        = CAN_FRAME_MAX_DATA_LEN,
++    //         .len8_dlc   = CAN_FRAME_MAX_DATA_LEN,
++    //         .data       = {0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD, 0xBE, 0xEF},
++    //     };
++        
++    //     mcp25625_tx(frame, 0);
++
++    //     print_strace("[driver] Transferred: ");
++    //     print_frame(frame);
++    //     print_strace("\n");
++    // }
++
++    // while (1)
++    // {
++    //     mcp25625_rx_poll();
++
++    //     print_strace("[driver] Received: ");
++    //     print_frame(mcp.rx_b0);
++    //     if (mcp.rx_rollover)
++    //     {
++    //         print_frame(mcp.rx_b1);
++    //         mcp.rx_rollover = 0;
++    //     }
++    //     print_strace("\n");
++    // }
++
++	return 0;
++}
++
++static size_t driver_read(void *buf, size_t len)
++{
++    can_frame_t frames[2];
++    size_t capacity = len / sizeof(can_frame_t);
++    size_t count = 1;
++
++    if (!capacity)
++        return 0;
++    if (mcp.rx_rollover) {
++        frames[0] = mcp.rx_b1;
++        mcp.rx_rollover = 0;
++    } else {
++        mcp25625_rx_poll();
++        frames[0] = mcp.rx_b0;
++        if (capacity > 1 && mcp.rx_rollover) {
++            frames[count++] = mcp.rx_b1;
++            mcp.rx_rollover = 0;
++        }
++    }
++    copy_to_user(buf, frames, count * sizeof(can_frame_t));
++    return count;
++}
++
++static size_t driver_write(void *buf, size_t len)
++{
++    size_t count = len / sizeof(can_frame_t);
++    for (size_t i = 0; i < count; ++i) {
++        can_frame_t frame;
++        copy_from_user(&frame, (const char *)buf + i * sizeof(frame), sizeof(frame));
++        if (frame.len > sizeof(frame.data))
++            return i;
++        mcp25625_tx(frame, i % 3);
++    }
++    return count;
++}
++
++driver_instance mcp25625_spi_driver = {
++    .name = "spi",
++    .init = driver_init,
++    .fini = NULL,
++    .read = driver_read,
++    .write = driver_write
++};
+diff --git a/runtime/drivers/spi/spi.h b/runtime/drivers/spi/spi.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/drivers/spi/spi.h
+@@ -0,0 +1,98 @@
++#include "types.h"
++#include "reg.h"
++#include "can.h"
++
++#pragma once
++
++#define XSPI_CR_OFFSET			0x60	/* Control Register */
++
++#define XSPI_CR_LOOP			0x01
++#define XSPI_CR_ENABLE			0x02
++#define XSPI_CR_MASTER_MODE		0x04
++#define XSPI_CR_CPOL			0x08
++#define XSPI_CR_CPHA			0x10
++#define XSPI_CR_MODE_MASK		(XSPI_CR_CPHA | XSPI_CR_CPOL |  \
++				 				 XSPI_CR_LSB_FIRST | XSPI_CR_LOOP)
++#define XSPI_CR_TXFIFO_RESET	0x20
++#define XSPI_CR_RXFIFO_RESET	0x40
++#define XSPI_CR_MANUAL_SSELECT	0x80
++#define XSPI_CR_TRANS_INHIBIT	0x100
++#define XSPI_CR_LSB_FIRST		0x200
++
++#define XSPI_SR_OFFSET			0x64	/* Status Register */
++
++#define XSPI_SR_RX_EMPTY_MASK	0x01	/* Receive FIFO is empty */
++#define XSPI_SR_RX_FULL_MASK	0x02	/* Receive FIFO is full */
++#define XSPI_SR_TX_EMPTY_MASK	0x04	/* Transmit FIFO is empty */
++#define XSPI_SR_TX_FULL_MASK	0x08	/* Transmit FIFO is full */
++#define XSPI_SR_MODE_FAULT_MASK	0x10	/* Mode fault error */
++
++#define XSPI_TXD_OFFSET			0x68	/* Data Transmit Register */
++#define XSPI_RXD_OFFSET			0x6c	/* Data Receive Register */
++
++#define XSPI_SSR_OFFSET			0x70	/* 32-bit Slave Select Register */
++
++#define XIPIF_V123B_DGIER_OFFSET	0x1c	/* IPIF global int enable reg */
++#define XIPIF_V123B_GINTR_ENABLE	0x80000000
++
++#define XIPIF_V123B_IISR_OFFSET		0x20	/* IPIF interrupt status reg */
++#define XIPIF_V123B_IIER_OFFSET		0x28	/* IPIF interrupt enable reg */
++
++#define XSPI_INTR_MODE_FAULT		0x01	/* Mode fault error */
++#define XSPI_INTR_SLAVE_MODE_FAULT	0x02	/* Selected as slave while disabled */
++#define XSPI_INTR_TX_EMPTY			0x04	/* TxFIFO is empty */
++#define XSPI_INTR_TX_UNDERRUN		0x08	/* TxFIFO was underrun */
++#define XSPI_INTR_RX_FULL			0x10	/* RxFIFO is full */
++#define XSPI_INTR_RX_OVERRUN		0x20	/* RxFIFO was overrun */
++#define XSPI_INTR_TX_HALF_EMPTY		0x40	/* TxFIFO is half empty */
++
++#define XIPIF_V123B_RESETR_OFFSET	0x40	/* IPIF reset register */
++#define XIPIF_V123B_RESET_MASK		0x0a	/* the value to write */
++
++/* Number of bits per word */
++#define XSPI_ONE_BITS_PER_WORD 1
++#define XSPI_TWO_BITS_PER_WORD 2
++#define XSPI_FOUR_BITS_PER_WORD 4
++
++/* Number of data lines used to receive */
++#define XSPI_RX_ONE_WIRE	1
++#define XSPI_RX_FOUR_WIRE	4
++
++/* Auto suspend timeout in milliseconds */
++#define SPI_AUTOSUSPEND_TIMEOUT		3000
++
++/* Command used for Dummy read Id */
++#define SPI_READ_ID		0x9F
++
++/* Max length of driver's RX and TX buffers */
++#define SPI_TRANSFER_BUF_LEN	(6 + CAN_FRAME_MAX_DATA_LEN)
++
++/* Config for FIFO read/write functions */
++#define XSPI_RW_FIFO_SIZE 	8
++#define XSPI_RW_FIFO_TYPE 	u8
++
++struct xilinx_spi {
++	void *regs;	/* virt. address of the control registers */
++
++	u8 rx_buf[SPI_TRANSFER_BUF_LEN];
++	u8 tx_buf[SPI_TRANSFER_BUF_LEN];
++	int rx_buf_len;
++	int tx_buf_len;
++    int rx_num;
++    int tx_num;
++
++	u32 cs_num;			/* Index of CS in SPISSR reg */
++
++	unsigned int (*read_fn)(void *);
++	void (*write_fn)(u32, void *);
++};
++
++extern struct xilinx_spi xspi;
++
++static void xspi_write32(u32 val, void *addr) { write32(val, addr); }
++
++static unsigned int xspi_read32(void *addr) { return read32(addr); }
++
++// static void xspi_write32_be(u32 val, void *addr) { write32be(val, addr); }
++
++// static unsigned int xspi_read32_be(void *addr) { return read32be(addr); }
+\ No newline at end of file
+diff --git a/runtime/drivers/spi/can.h b/runtime/drivers/spi/can.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/drivers/spi/can.h
+@@ -0,0 +1,203 @@
++#include "call/syscall.h"
++
++#pragma once
++
++/* SPI interface instruction set */
++#define INSTRUCTION_WRITE	0x02
++#define INSTRUCTION_READ	0x03
++#define INSTRUCTION_BIT_MODIFY	0x05
++#define INSTRUCTION_LOAD_TXB(n)	(0x40 + 2 * (n))
++#define INSTRUCTION_READ_RXB(n)	(((n) == 0) ? 0x90 : 0x94)
++#define INSTRUCTION_RESET	0xC0
++#define RTS_TXB0		0x01
++#define RTS_TXB1		0x02
++#define RTS_TXB2		0x04
++#define INSTRUCTION_RTS(n)	(0x80 | ((n) & 0x07))
++
++/* MPC251x registers */
++#define BFPCTRL			0x0c
++#  define BFPCTRL_B0BFM		BIT(0)
++#  define BFPCTRL_B1BFM		BIT(1)
++#  define BFPCTRL_BFM(n)	(BFPCTRL_B0BFM << (n))
++#  define BFPCTRL_BFM_MASK	GENMASK(1, 0)
++#  define BFPCTRL_B0BFE		BIT(2)
++#  define BFPCTRL_B1BFE		BIT(3)
++#  define BFPCTRL_BFE(n)	(BFPCTRL_B0BFE << (n))
++#  define BFPCTRL_BFE_MASK	GENMASK(3, 2)
++#  define BFPCTRL_B0BFS		BIT(4)
++#  define BFPCTRL_B1BFS		BIT(5)
++#  define BFPCTRL_BFS(n)	(BFPCTRL_B0BFS << (n))
++#  define BFPCTRL_BFS_MASK	GENMASK(5, 4)
++#define TXRTSCTRL		0x0d
++#  define TXRTSCTRL_B0RTSM	BIT(0)
++#  define TXRTSCTRL_B1RTSM	BIT(1)
++#  define TXRTSCTRL_B2RTSM	BIT(2)
++#  define TXRTSCTRL_RTSM(n)	(TXRTSCTRL_B0RTSM << (n))
++#  define TXRTSCTRL_RTSM_MASK	GENMASK(2, 0)
++#  define TXRTSCTRL_B0RTS	BIT(3)
++#  define TXRTSCTRL_B1RTS	BIT(4)
++#  define TXRTSCTRL_B2RTS	BIT(5)
++#  define TXRTSCTRL_RTS(n)	(TXRTSCTRL_B0RTS << (n))
++#  define TXRTSCTRL_RTS_MASK	GENMASK(5, 3)
++#define CANSTAT	      0x0e
++#define CANCTRL	      0x0f
++#  define CANCTRL_REQOP_MASK	    0xe0
++#  define CANCTRL_REQOP_CONF	    0x80
++#  define CANCTRL_REQOP_LISTEN_ONLY 0x60
++#  define CANCTRL_REQOP_LOOPBACK    0x40
++#  define CANCTRL_REQOP_SLEEP	    0x20
++#  define CANCTRL_REQOP_NORMAL	    0x00
++#  define CANCTRL_OSM		    0x08
++#  define CANCTRL_ABAT		    0x10
++#define TEC	      0x1c
++#define REC	      0x1d
++#define CNF1	      0x2a
++#  define CNF1_SJW_SHIFT   6
++#define CNF2	      0x29
++#  define CNF2_BTLMODE	   0x80
++#  define CNF2_SAM         0x40
++#  define CNF2_PS1_SHIFT   3
++#define CNF3	      0x28
++#  define CNF3_SOF	   0x08
++#  define CNF3_WAKFIL	   0x04
++#  define CNF3_PHSEG2_MASK 0x07
++#define CANINTE	      0x2b
++#  define CANINTE_MERRE 0x80
++#  define CANINTE_WAKIE 0x40
++#  define CANINTE_ERRIE 0x20
++#  define CANINTE_TX2IE 0x10
++#  define CANINTE_TX1IE 0x08
++#  define CANINTE_TX0IE 0x04
++#  define CANINTE_RX1IE 0x02
++#  define CANINTE_RX0IE 0x01
++#define CANINTF	      0x2c
++#  define CANINTF_MERRF 0x80
++#  define CANINTF_WAKIF 0x40
++#  define CANINTF_ERRIF 0x20
++#  define CANINTF_TX2IF 0x10
++#  define CANINTF_TX1IF 0x08
++#  define CANINTF_TX0IF 0x04
++#  define CANINTF_RX1IF 0x02
++#  define CANINTF_RX0IF 0x01
++#  define CANINTF_RX (CANINTF_RX0IF | CANINTF_RX1IF)
++#  define CANINTF_TX (CANINTF_TX2IF | CANINTF_TX1IF | CANINTF_TX0IF)
++#  define CANINTF_ERR (CANINTF_ERRIF)
++#define EFLG	      0x2d
++#  define EFLG_EWARN	0x01
++#  define EFLG_RXWAR	0x02
++#  define EFLG_TXWAR	0x04
++#  define EFLG_RXEP	0x08
++#  define EFLG_TXEP	0x10
++#  define EFLG_TXBO	0x20
++#  define EFLG_RX0OVR	0x40
++#  define EFLG_RX1OVR	0x80
++#define TXBCTRL(n)  (((n) * 0x10) + 0x30 + TXBCTRL_OFF)
++#  define TXBCTRL_ABTF	0x40
++#  define TXBCTRL_MLOA	0x20
++#  define TXBCTRL_TXERR 0x10
++#  define TXBCTRL_TXREQ 0x08
++#define TXBSIDH(n)  (((n) * 0x10) + 0x30 + TXBSIDH_OFF)
++#  define SIDH_SHIFT    3
++#define TXBSIDL(n)  (((n) * 0x10) + 0x30 + TXBSIDL_OFF)
++#  define SIDL_SID_MASK    7
++#  define SIDL_SID_SHIFT   5
++#  define SIDL_EXIDE_SHIFT 3
++#  define SIDL_EID_SHIFT   16
++#  define SIDL_EID_MASK    3
++#define TXBEID8(n)  (((n) * 0x10) + 0x30 + TXBEID8_OFF)
++#define TXBEID0(n)  (((n) * 0x10) + 0x30 + TXBEID0_OFF)
++#define TXBDLC(n)   (((n) * 0x10) + 0x30 + TXBDLC_OFF)
++#  define DLC_RTR_SHIFT    6
++#define TXBCTRL_OFF 0
++#define TXBSIDH_OFF 1
++#define TXBSIDL_OFF 2
++#define TXBEID8_OFF 3
++#define TXBEID0_OFF 4
++#define TXBDLC_OFF  5
++#define TXBDAT_OFF  6
++#define RXBCTRL(n)  (((n) * 0x10) + 0x60 + RXBCTRL_OFF)
++#  define RXBCTRL_BUKT	0x04
++#  define RXBCTRL_RXM0	0x20
++#  define RXBCTRL_RXM1	0x40
++#define RXBSIDH(n)  (((n) * 0x10) + 0x60 + RXBSIDH_OFF)
++#  define RXBSIDH_SHIFT 3
++#define RXBSIDL(n)  (((n) * 0x10) + 0x60 + RXBSIDL_OFF)
++#  define RXBSIDL_IDE   0x08
++#  define RXBSIDL_SRR   0x10
++#  define RXBSIDL_EID   3
++#  define RXBSIDL_SHIFT 5
++#define RXBEID8(n)  (((n) * 0x10) + 0x60 + RXBEID8_OFF)
++#define RXBEID0(n)  (((n) * 0x10) + 0x60 + RXBEID0_OFF)
++#define RXBDLC(n)   (((n) * 0x10) + 0x60 + RXBDLC_OFF)
++#  define RXBDLC_LEN_MASK  0x0f
++#  define RXBDLC_RTR       0x40
++#define RXBCTRL_OFF 0
++#define RXBSIDH_OFF 1
++#define RXBSIDL_OFF 2
++#define RXBEID8_OFF 3
++#define RXBEID0_OFF 4
++#define RXBDLC_OFF  5
++#define RXBDAT_OFF  6
++#define RXFSID(n) ((n < 3) ? 0 : 4)
++#define RXFSIDH(n) ((n) * 4 + RXFSID(n))
++#define RXFSIDL(n) ((n) * 4 + 1 + RXFSID(n))
++#define RXFEID8(n) ((n) * 4 + 2 + RXFSID(n))
++#define RXFEID0(n) ((n) * 4 + 3 + RXFSID(n))
++#define RXMSIDH(n) ((n) * 4 + 0x20)
++#define RXMSIDL(n) ((n) * 4 + 0x21)
++#define RXMEID8(n) ((n) * 4 + 0x22)
++#define RXMEID0(n) ((n) * 4 + 0x23)
++
++#define GET_BYTE(val, byte)			\
++	(((val) >> ((byte) * 8)) & 0xff)
++#define SET_BYTE(val, byte)			\
++	(((val) & 0xff) << ((byte) * 8))
++
++#define TX_ECHO_SKB_MAX	1
++
++#define MCP251X_OST_DELAY_MS	    (5)
++#define MCP251X_OST_DELAY_CYCLES	(MCP251X_OST_DELAY_MS * 1000000 / CLOCK_PERIOD_NS)
++
++#define CAN_FRAME_MAX_DATA_LEN	8
++#define CAN_FRAME_MAX_BITS	    128
++
++typedef struct {
++	u32 can_id;  /* 32 bit CAN_ID + EFF/RTR/ERR flags */
++	u8 len;
++	u8 __pad; /* padding */
++	u8 __res0; /* reserved / padding */
++	u8 len8_dlc; /* optional DLC for 8 byte payload length (9 .. 15) */
++	u8 data[CAN_FRAME_MAX_DATA_LEN] __attribute__((aligned(8)));
++} can_frame_t;
++
++struct mcp25625_can {
++    int rx_num;
++    int tx_num;
++
++    can_frame_t rx_b0;
++    can_frame_t rx_b1;
++    int rx_rollover;
++};
++
++/* special address description flags for the CAN_ID */
++#define CAN_EFF_FLAG 0x80000000U /* EFF/SFF is set in the MSB */
++#define CAN_RTR_FLAG 0x40000000U /* remote transmission request */
++#define CAN_ERR_FLAG 0x20000000U /* error message frame */
++
++/* valid bits in CAN ID for frame formats */
++#define CAN_SFF_MASK 0x000007FFU /* standard frame format (SFF) */
++#define CAN_EFF_MASK 0x1FFFFFFFU /* extended frame format (EFF) */
++#define CAN_ERR_MASK 0x1FFFFFFFU /* omit EFF, RTR, ERR flags */
++#define CANXL_PRIO_MASK CAN_SFF_MASK /* 11 bit priority mask */
++
++static inline u8 can_cc_dlc2len(u8 dlc)
++{
++    return MIN(dlc, CAN_FRAME_MAX_DATA_LEN);
++}
++
++// static void print_frame(can_frame_t frame)
++// {
++//     print_strace("%x#", frame.can_id);
++//     for (int i = 0; i < frame.len; i++)
++//         print_strace("%02x", frame.data[i]);
++// }
+diff --git a/runtime/drivers/spi/reg.h b/runtime/drivers/spi/reg.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/drivers/spi/reg.h
+@@ -0,0 +1,62 @@
++#include "types.h"
++
++#pragma once
++
++static inline void __raw_writeb(u8 val, volatile void *addr) {	__asm__ volatile("sb %0, 0(%1)" : : "r"(val), "r"(addr)); }
++
++static inline void __raw_writew(u16 val, volatile void *addr) { __asm__ volatile("sh %0, 0(%1)" : : "r"(val), "r"(addr)); }
++
++static inline void __raw_writel(u32 val, volatile void *addr) { __asm__ volatile("sw %0, 0(%1)" : : "r"(val), "r"(addr)); }
++
++static inline void __raw_writeq(u64 val, volatile void *addr) { __asm__ volatile("sd %0, 0(%1)" : : "r"(val), "r"(addr)); }
++
++static inline u8 __raw_readb(const volatile void *addr) { u8 val;	__asm__ volatile("lb %0, 0(%1)" : "=r"(val) : "r"(addr)); return val; }
++
++static inline u16 __raw_readw(const volatile void *addr) { u16 val; __asm__ volatile("lh %0, 0(%1)" : "=r"(val) : "r"(addr));	return val; }
++
++static inline u32 __raw_readl(const volatile void *addr) {	u32 val; __asm__ volatile("lw %0, 0(%1)" : "=r"(val) : "r"(addr));	return val; }
++
++static inline u64 __raw_readq(const volatile void *addr) {	u64 val; __asm__ volatile("ld %0, 0(%1)" : "=r"(val) : "r"(addr));	return val; }
++
++#define __io_br()	do {} while (0)
++#define __io_ar()	__asm__ __volatile__ ("fence i,r" : : : "memory");
++#define __io_bw()	__asm__ __volatile__ ("fence w,o" : : : "memory");
++#define __io_aw()	do {} while (0)
++
++#define read8(c)	({ u8  __v; __io_br(); __v = __raw_readb(c); __io_ar(); __v; })
++#define read16(c)	({ u16 __v; __io_br(); __v = __raw_readw(c); __io_ar(); __v; })
++#define read32(c)	({ u32 __v; __io_br(); __v = __raw_readl(c); __io_ar(); __v; })
++#define read64(c)	({ u32 __v; __io_br(); __v = __raw_readq(c); __io_ar(); __v; })
++
++#define write8(v,c)	    ({ __io_bw(); __raw_writeb((v),(c)); __io_aw(); })
++#define write16(v,c)	({ __io_bw(); __raw_writew((v),(c)); __io_aw(); })
++#define write32(v,c)	({ __io_bw(); __raw_writel((v),(c)); __io_aw(); })
++#define write64(v,c)	({ __io_bw(); __raw_writeq((v),(c)); __io_aw(); })
++
++#define swab16(x) ((u16)(				\
++	  (((u16)(x) & (u16)0x00ffU) << 8) |			\
++	  (((u16)(x) & (u16)0xff00U) >> 8)))
++
++#define swab32(x) ((u32)(				\
++	  (((u32)(x) & (u32)0x000000ffUL) << 24) |		\
++	  (((u32)(x) & (u32)0x0000ff00UL) <<  8) |		\
++	  (((u32)(x) & (u32)0x00ff0000UL) >>  8) |		\
++	  (((u32)(x) & (u32)0xff000000UL) >> 24)))
++
++#define swab64(x) ((u64)(				\
++	  (((u64)(x) & (u64)0x00000000000000ffULL) << 56) |	\
++	  (((u64)(x) & (u64)0x000000000000ff00ULL) << 40) |	\
++	  (((u64)(x) & (u64)0x0000000000ff0000ULL) << 24) |	\
++	  (((u64)(x) & (u64)0x00000000ff000000ULL) <<  8) |	\
++	  (((u64)(x) & (u64)0x000000ff00000000ULL) >>  8) |	\
++	  (((u64)(x) & (u64)0x0000ff0000000000ULL) >> 24) |	\
++	  (((u64)(x) & (u64)0x00ff000000000000ULL) >> 40) |	\
++	  (((u64)(x) & (u64)0xff00000000000000ULL) >> 56)))
++
++#define read16be(p) swab16(read16(p))
++#define read32be(p) swab32(read32(p))
++#define read64be(p) swab64(read64(p))
++
++#define write16be(v,p) write16(swab16(v), (p))
++#define write32be(v,p) write32(swab32(v), (p))
++#define write64be(v,p) write64(swab64(v), (p))
+diff --git a/runtime/drivers/spi/types.h b/runtime/drivers/spi/types.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/drivers/spi/types.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++typedef unsigned char   u8;
++typedef signed char     s8;
++
++typedef unsigned short  u16;
++typedef signed short    s16;
++
++typedef unsigned int    u32;
++typedef signed int      s32;
++
++typedef unsigned long   u64;
++typedef signed long     s64;
++
++typedef enum {
++	IRQ_NONE		    = (0 << 0),
++	IRQ_HANDLED		    = (1 << 0),
++	IRQ_WAKE_THREAD		= (1 << 1),
++} irqreturn_t;
++
++#define CLOCK_PERIOD_NS 25
++
++#define MIN(a,b) (((a)<(b))?(a):(b))
++#define MAX(a,b) (((a)>(b))?(a):(b))

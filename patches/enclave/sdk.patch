@@ -1,0 +1,89 @@
+diff --git a/sdk/include/host/Params.hpp b/sdk/include/host/Params.hpp
+--- a/sdk/include/host/Params.hpp
++++ b/sdk/include/host/Params.hpp
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include <cstdio>
++#include <cstdint>
+ 
+ #if __riscv_xlen == 64
+ #define DEFAULT_FREEMEM_SIZE 1024 * 1024  // 1 MB
+diff --git a/sdk/include/shared/eyrie_call.h b/sdk/include/shared/eyrie_call.h
+--- a/sdk/include/shared/eyrie_call.h
++++ b/sdk/include/shared/eyrie_call.h
+@@ -8,6 +8,8 @@
+ #define RUNTIME_SYSCALL_GET_SEALING_KEY     1004
+ #define RUNTIME_SYSCALL_CLAIM_MMIO          1005
+ #define RUNTIME_SYSCALL_RELEASE_MMIO        1006
++#define RUNTIME_SYSCALL_ENABLE_ISR          1007
++#define RUNTIME_SYSCALL_SET_ISR_KEY	    1008
+ #define RUNTIME_SYSCALL_EXIT                1101
+ 
+ #endif  // __EYRIE_CALL_H__
+diff --git a/sdk/include/shared/sm_call.h b/sdk/include/shared/sm_call.h
+--- a/sdk/include/shared/sm_call.h
++++ b/sdk/include/shared/sm_call.h
+@@ -1,3 +1,6 @@
++// Uncomment when compiling SDK/runtime
++// #include <stdint.h>
++
+ #ifndef __SM_CALL_H__
+ #define __SM_CALL_H__
+ 
+@@ -25,6 +28,8 @@
+ #define SBI_SM_EXIT_ENCLAVE      3006
+ #define SBI_SM_CLAIM_MMIO        3007
+ #define SBI_SM_RELEASE_MMIO      3008
++#define SBI_SM_ENABLE_ISR	 3009
++#define SBI_SM_SET_ISR_KEY	 3010
+ #define FID_RANGE_ENCLAVE        3999
+ 
+ /* 4000-4999 are experimental */
+diff --git a/sdk/include/app/syscall.h b/sdk/include/app/syscall.h
+--- a/sdk/include/app/syscall.h
++++ b/sdk/include/app/syscall.h
+@@ -56,4 +56,7 @@
+ int claim_mmio(const char *devname, size_t namelen);
+ int release_mmio(const char *devname, size_t namelen);
+ 
++int set_isr_key(uint32_t key);
++int enable_isr(uint8_t enable);
++
+ #endif /* syscall.h */
+diff --git a/sdk/src/app/syscall.c b/sdk/src/app/syscall.c
+--- a/sdk/src/app/syscall.c
++++ b/sdk/src/app/syscall.c
+@@ -41,3 +41,11 @@
+ int release_mmio(const char *devname, size_t namelen) {
+   return SYSCALL_2(RUNTIME_SYSCALL_RELEASE_MMIO, devname, namelen);
+ }
++
++int enable_isr(uint8_t enable) {
++  return SYSCALL_1(RUNTIME_SYSCALL_ENABLE_ISR, enable);
++}
++
++int set_isr_key(uint32_t key) {
++  return SYSCALL_1(RUNTIME_SYSCALL_SET_ISR_KEY, key);
++}
+diff --git a/sdk/macros.cmake b/sdk/macros.cmake
+--- a/sdk/macros.cmake
++++ b/sdk/macros.cmake
+@@ -10,7 +10,7 @@
+ endmacro()
+ 
+ macro(use_riscv_toolchain bits)
+-  set(cross_compile riscv${bits}-buildroot-linux-gnu-)
++  set(cross_compile "$ENV{CAROT_SDK_CROSS}")
+   execute_process(
+     COMMAND which ${cross_compile}gcc
+     OUTPUT_VARIABLE CROSSCOMPILE
+@@ -59,7 +59,7 @@
+   message(STATUS "Check for working C compiler: ${target}")
+   execute_process(
+     COMMAND ${target} -print-file-name=crt.o
+-    OUTPUT_FILE OUTPUT
++    OUTPUT_QUIET
+     RESULT_VARIABLE ERROR)
+ 
+   if ("${ERROR}" STREQUAL 0)

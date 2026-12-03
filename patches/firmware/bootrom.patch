@@ -1,0 +1,412 @@
+diff --git a/bootrom/Makefile b/bootrom/Makefile
+--- a/bootrom/Makefile
++++ b/bootrom/Makefile
+@@ -12,6 +12,8 @@
+ 
+ dts := system.dts
+ dtb := system.dtb
++
++KEYSTONE_DEPS=./ed25519/*.c ./sha3/*.c
+ 
+ $(dtb): $(dts)
+ 	dtc -I dts -O dtb -o $@ $<
+@@ -29,8 +31,8 @@
+ 
+ else
+ 
+-%.elf: $(dtb) head.S kprintf.c bootrom.c ff.c ffunicode.c
+-	$(CC) $(CCFLAGS) -DDEVICE_TREE='"$(dtb)"' $(LFLAGS) -o $@ head.S kprintf.c bootrom.c ff.c ffunicode.c
++%.elf: $(dtb) head.S kprintf.c bootrom.c ff.c ffunicode.c $(KEYSTONE_DEPS)
++	$(CC) $(CCFLAGS) -DDEVICE_TREE='"$(dtb)"' $(LFLAGS) -o $@ head.S kprintf.c bootrom.c ff.c ffunicode.c $(KEYSTONE_DEPS)
+ 
+ endif
+ 
+diff --git a/bootrom/bootrom.c b/bootrom/bootrom.c
+--- a/bootrom/bootrom.c
++++ b/bootrom/bootrom.c
+@@ -1,3 +1,33 @@
++#include <stddef.h>
++
++#define ED25519_NO_SEED 1
++#include "sha3/sha3.h"
++/* Adopted from https://github.com/orlp/ed25519
++  provides:
++  - void ed25519_create_keypair(t_pubkey *public_key, t_privkey *private_key, t_seed *seed);
++  - void ed25519_sign(t_signature *signature,
++                      const unsigned uint8_t *message,
++                      size_t message_len,
++                      t_pubkey *public_key,
++                      t_privkey *private_key);
++*/
++
++#include "ed25519/ed25519.h"
++/* adopted from
++  provides:
++  - int sha3_init(sha3_context * md);
++  - int sha3_update(sha3_context * md, const unsigned char *in, size_t inlen);
++  - int sha3_final(sha3_context * md, unsigned char *out);
++  types: sha3_context
++*/
++
++#include "string.h"
++/*
++  provides memcpy, memset
++*/
++
++
++
+ #include <stdint.h>
+ #include <stdlib.h>
+ 
+@@ -6,6 +36,131 @@
+ 
+ #include "common.h"
+ #include "kprintf.h"
++
++
++typedef unsigned char byte;
++
++// Sanctum header fields in DRAM
++/*
++extern byte sanctum_dev_public_key[32];
++extern byte sanctum_dev_secret_key[64];
++// unsigned int sanctum_sm_size = 0x1ff000;
++#define sanctum_sm_size 0x1ff000
++extern byte sanctum_sm_hash[64];
++extern byte sanctum_sm_public_key[32];
++extern byte sanctum_sm_secret_key[64];
++extern byte sanctum_sm_signature[64];
++*/
++// Used to start at 0x87ffe000
++static byte * sanctum_dev_public_key  = (byte *)0x88000020;
++static byte * sanctum_dev_secret_key  = (byte *)0x88000040;
++// unsigned int sanctum_sm_size = 0x1ff000;
++#define sanctum_sm_size 0x1ff000
++static byte * sanctum_sm_hash         = (byte *)0x88000080;
++static byte * sanctum_sm_public_key   = (byte *)0x880000C0;
++static byte * sanctum_sm_secret_key   = (byte *)0x880000E0;
++static byte * sanctum_sm_signature    = (byte *)0x88000120;
++// Defined sanctum header fields instead
++/*
++#define sanctum_m_public_key = . )
++#define sanctum_dev_public_key = . )
++#define sanctum_dev_secret_key = . )
++#define sanctum_sm_hash = . )
++#define sanctum_sm_public_key = . )
++#define sanctum_sm_secret_key = . )
++#define sanctum_sm_signature = . )
++*/
++#define DRAM_BASE 0x80000000
++
++static const char * errno_to_str(void);
++static int download(void);
++
++/* Update this to generate valid entropy for target platform*/
++inline byte random_byte(unsigned int i) {
++#warning Bootloader does not have entropy source, keys are for TESTING ONLY
++  return 0xac + (0xdd ^ i);
++}
++
++static void bootloader() {
++	//*sanctum_sm_size = 0x200;
++  // Reserve stack space for secrets
++  byte scratchpad[128];
++  sha3_ctx_t hash_ctx;
++
++  // TODO: on real device, copy boot image from memory. In simulator, HTIF writes boot image
++  // ... SD card to beginning of memory.
++  // sd_init();
++  // sd_read_from_start(DRAM, 1024);
++
++  /* Gathering high quality entropy during boot on embedded devices is
++   * a hard problem. Platforms taking security seriously must provide
++   * a high quality entropy source available in hardware. Platforms
++   * that do not provide such a source must gather their own
++   * entropy. See the Keystone documentation for further
++   * discussion. For testing purposes, we have no entropy generation.
++  */
++
++  // Create a random seed for keys and nonces from TRNG
++  for (unsigned int i=0; i<32; i++) {
++    scratchpad[i] = random_byte(i);
++  }
++
++  /* On a real device, the platform must provide a secure root device
++     keystore. For testing purposes we hardcode a known private/public
++     keypair */
++  // TEST Device key
++  #include "use_test_keys.h"
++  
++  // Derive {SK_D, PK_D} (device keys) from a 32 B random seed
++  //ed25519_create_keypair(sanctum_dev_public_key, sanctum_dev_secret_key, scratchpad);
++
++  // Measure SM
++  sha3_init(&hash_ctx, 64);
++  sha3_update(&hash_ctx, (void*)DRAM_BASE, sanctum_sm_size);
++  sha3_final(sanctum_sm_hash, &hash_ctx);
++
++  kprintf("bootloader: measured SM\n");
++
++  // Combine SK_D and H_SM via a hash
++  // sm_key_seed <-- H(SK_D, H_SM), truncate to 32B
++  sha3_init(&hash_ctx, 64);
++  sha3_update(&hash_ctx, sanctum_dev_secret_key, sizeof(*sanctum_dev_secret_key));
++  sha3_update(&hash_ctx, sanctum_sm_hash, sizeof(*sanctum_sm_hash));
++  sha3_final(scratchpad, &hash_ctx);
++  // Derive {SK_D, PK_D} (device keys) from the first 32 B of the hash (NIST endorses SHA512 truncation as safe)
++  ed25519_create_keypair(sanctum_sm_public_key, sanctum_sm_secret_key, scratchpad);
++
++  kprintf("bootloader: derived keys\n");
++
++  // Endorse the SM
++  memcpy(scratchpad, sanctum_sm_hash, 64);
++  memcpy(scratchpad + 64, sanctum_sm_public_key, 32);
++  // Sign (H_SM, PK_SM) with SK_D
++  ed25519_sign(sanctum_sm_signature, scratchpad, 64 + 32, sanctum_dev_public_key, sanctum_dev_secret_key);
++
++  kprintf("bootloader: endorsed SM\n");
++
++  // Clean up
++  // Erase SK_D
++  memset((void*)sanctum_dev_secret_key, 0, sizeof(*sanctum_dev_secret_key));
++
++  kprintf("bootloader: cleaned up keys\n");
++  kprintf("bootloader: hash is\n");
++  uint32_t buf = 0;
++  for (int i = 0; i < 64; i++) {
++    buf = (buf << 8) | sanctum_sm_hash[i];
++    if ((i + 1) % 4 == 0) {
++      kprintf("%x", buf);
++      buf = 0;
++    }
++  }
++  kprintf("\n");
++
++  // caller will clean core state and memory (including the stack), and boot.
++  return;
++}
++
++// ------------------------------------------------------------------------- //
+ 
+ /* Card type flags (card_type) */
+ #define CT_MMC          0x01            /* MMC ver 3 */
+@@ -131,6 +286,8 @@
+ static int alt_mem __attribute__((section(".bss")));
+ static FIL fd __attribute__((section(".bss")));
+ 
++// extern unsigned char _sanctum[];
++// static volatile unsigned char _sanctum[0x1000] __attribute__((section(".sanctum")));
+ extern unsigned char _fbss[];
+ extern unsigned char _ebss[];
+ 
+@@ -445,6 +602,8 @@
+     errno = f_open(&fd, fnm, FA_READ);
+     if (errno) return -1;
+ 
++    kprintf("download: opened file\n");
++
+     UINT rd = 0;
+     errno = f_read(&fd, buf, 6, &rd);
+     if (errno) return -1;
+@@ -464,6 +623,9 @@
+         errno = ERR_ELF_ENDIANNESS;
+         return -1;
+     }
++
++    kprintf("download: read file\n");
++
+     errno = f_lseek(&fd, 24);
+     entry_addr = read_addr();
+     phoff = read_addr();
+@@ -532,8 +694,16 @@
+             pos += size;
+         }
+     }
++    kprintf("download: read system info\n");
++
+     errno = f_close(&fd);
+     if (errno) return -1;
++
++    kprintf("download: closed file\n");
++
++    kprintf("download: running Keystone FSBL...\n");
++    bootloader();
++    kprintf("download: Keystone FSBL complete\n");
+ 
+     asm volatile ("li  a0, 0"); // Hart No
+     asm volatile ("li  a1, %0" :: "n" (BOOTROM_DTB_ADDR)); // Device Tree
+@@ -575,23 +745,82 @@
+     asm volatile ("fence.i" ::: "memory");
+     asm volatile ("jr %0" :: "r" (entry_addr));
+ 
++    kprintf("download: boot complete\n");
++
+     return 0;
+ }
+ 
++#define misr 0xbc0 // 0x35d
++#define mkey 0xbc1 // 0x35e
++
++void write_csr(uint64_t csr, uint64_t value) {
++    switch (csr) {
++        case misr:
++            __asm__ volatile ("csrw %0, %1" :: "i"(misr), "r"(value));
++            break;
++        case mkey:
++            __asm__ volatile ("csrw %0, %1" :: "i"(mkey), "r"(value));
++            break;
++    }
++}
++
++uint64_t read_csr(uint64_t csr) {
++    uint64_t value = 0;
++    switch (csr) {
++        case misr:
++    	    __asm__ volatile ("csrr %0, %1" : "=r"(value) : "i"(misr));
++    	    break;
++    	case mkey:
++    	    __asm__ volatile ("csrr %0, %1" : "=r"(value) : "i"(mkey));
++    	    break;
++    }
++    return value;
++}
++
++static void test_csr()
++{
++    uint64_t write_misr = 0; // 0xF0F0F0F0F0F0F0F0
++    uint64_t write_mkey = 0x1234567812345678;
++    
++    kprintf("Testing misr in bootrom\n");
++    kprintf("Init: 0x%lx\n", read_csr(misr));
++    write_csr(misr, write_misr);
++    kprintf("W: 0x%lx, R: 0x%lx\n", write_misr, read_csr(misr));
++    // write_csr(misr, 0x1111111111111111);
++    // kprintf("W: 0x%lx, R: 0x%lx\n", 0x1111111111111111, read_csr(misr));
++    
++    kprintf("Testing mkey in bootrom\n");
++    kprintf("Init: 0x%lx\n", read_csr(mkey));
++    write_csr(mkey, write_mkey);
++    kprintf("W: 0x%lx, R: 0x%lx\n", write_mkey, read_csr(mkey));
++    write_csr(mkey, 0x1111111111111111);
++    kprintf("W: 0x%lx, R: 0x%lx\n", 0x1111111111111111, read_csr(mkey));
++}
++
+ int main(void) {
++    // uint64_t * sanctum = (uint64_t *)_sanctum;
++    // for (int i = 0; i < 0x58; i++) sanctum[i] = 0;
+     uint64_t * bss = (uint64_t *)_fbss;
+     while (bss < (uint64_t *)_ebss) *bss++ = 0;
+ 
++
+     for (;;) {
+         kputs("");
+-        kprintf("RISC-V %d, Boot ROM V3.7\n", __riscv_xlen);
++        kprintf("RISC-V %d, modified Boot ROM V3.7 for Keystone\n", __riscv_xlen);
+         drv_status = STA_NOINIT;
+         errno = f_mount(&fatfs, "", 1);
+         if (errno) {
+             kprintf("Cannot mount SD: %s\n", errno_to_str());
+         }
+-        else if (download() != 0) {
+-            kprintf("Cannot read BOOT.ELF: %s\n", errno_to_str());
++        else {
++            kprintf("Testing custom CSRs\n");
++            test_csr();
++	    
++            kprintf("Downloading FW payload (boot.elf)...\n");
++            if (download() != 0) {
++                kprintf("Cannot read boot.elf: \"%s\n\"", errno_to_str());
++            }
++            // kprintf("Downloaded FW payload\n");
+         }
+         if (fd.obj.fs) f_close(&fd);
+         usleep(1000000);
+diff --git a/bootrom/bootrom.lds b/bootrom/bootrom.lds
+--- a/bootrom/bootrom.lds
++++ b/bootrom/bootrom.lds
+@@ -4,7 +4,8 @@
+ MEMORY {
+   error_mem (rw)   : ORIGIN = 0x00003000, LENGTH = 0x00001000
+   maskrom_mem (rx) : ORIGIN = 0x00010000, LENGTH = 0x00010000
+-  memory_mem (rwx) : ORIGIN = 0x80000000, LENGTH = 0x00002000
++  memory_mem (rwx) : ORIGIN = 0x80000000, LENGTH = 0x00002000 /* used to be 0x00002000 and 0x00200000 */
++  /* sanctum_mem (rw) : ORIGIN = 0x81000000, LENGTH = 0x00001000 */
+ }
+ 
+ PHDRS {
+@@ -46,8 +47,32 @@
+   } >memory_mem
+   ASSERT(SIZEOF(.bss) <= 0x1000, "BootROM .bss section must be less than 0x1000 bytes")
+ 
++  /* .sanctum 0x81000000 : {
++    KEEP(*(.sanctum))
++  } >sanctum_mem
++  ASSERT(SIZEOF(.sanctum) <= 0x1000, "BootROM sanctum params must be less than 0x1000 bytes") */
++
+   .note (INFO) : {
+     *(.note .note.*)
+     *(.eh_frame)
+   }
+ }
++/* SECTIONS
++{
++  ROM_BASE = 0x10000; /* ... but actually position independent
++  . = ROM_BASE;
++    
++  .text : {
++    *(.text.start)
++    . += 0x0040;
++    *(.text.hang)
++    . += 0x0080;
++    *(.rodata.dtb)
++    *(.text.unlikely .text.unlikely.*)
++    *(.text .text.* .gnu.linkonce.t.*)
++    *(.rodata .rodata.* .gnu.linkonce.r.*)
++    *(.srodata .srodata.*)
++  }
++} */
++
++/* INCLUDE sanctum_params.lds */
+diff --git a/bootrom/sanctum_params.lds b/bootrom/sanctum_params.lds
+new file mode 100644
+--- /dev/null
++++ b/bootrom/sanctum_params.lds
+@@ -0,0 +1,37 @@
++. = 0x81000000; /* the last page before the payload (used to be 0x801ff000 and _fbss; for whatever reason this cannot be more than 0x80010733) */
++
++/* fw_payload size right now: 0xFF2880 */
++
++/* ## manufacturer_keys : */
++
++/* 32 Bytes : manufacturer public key */
++PROVIDE( sanctum_m_public_key = . );
++. += 0x20;
++
++/* 32 Bytes : device public key */
++PROVIDE( sanctum_dev_public_key = . );
++. += 0x20;
++
++/* 64 Bytes : device secret key */
++PROVIDE( sanctum_dev_secret_key = . );
++. += 0x40;
++
++/* ## security_monitor_keys : */
++
++/* 64 Bytes : security monitor hash */
++PROVIDE( sanctum_sm_hash = . );
++. += 0x40;
++
++/* 32 Bytes : security monitor public key */
++PROVIDE( sanctum_sm_public_key = . );
++. += 0x20;
++
++/* 64 Bytes : security monitor secret key */
++PROVIDE( sanctum_sm_secret_key = . );
++. += 0x40;
++
++/* 64 Bytes : security monitor's signature by device */
++PROVIDE( sanctum_sm_signature = . );
++. += 0x40;
++
++/* Total: 32 + 32 + 64 + 64 + 32 + 64 + 64 = 352 (0x160) bytes */ 
+\ No newline at end of file

@@ -1,0 +1,18 @@
+[submodule "vivado-risc-v"]
+	path = upstream/vivado-risc-v
+	url = https://github.com/eugene-tarassov/vivado-risc-v.git
+[submodule "keystone"]
+	path = upstream/keystone
+	url = https://github.com/keystone-enclave/keystone.git
+[submodule "vivado-boards"]
+	path = upstream/vivado-boards
+	url = https://github.com/Digilent/vivado-boards.git
+[submodule "vivado-library"]
+	path = upstream/vivado-library
+	url = https://github.com/Digilent/vivado-library.git
+[submodule "riscv-gnu-toolchain"]
+	path = toolchains/riscv-gnu-toolchain
+	url = https://github.com/riscv/riscv-gnu-toolchain
+[submodule "glibc-2.37"]
+	path = toolchains/glibc-2.37
+	url = https://sourceware.org/git/glibc.git

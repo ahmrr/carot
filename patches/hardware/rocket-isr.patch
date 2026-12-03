@@ -1,0 +1,151 @@
+diff --git a/src/main/scala/rocket/CSR.scala b/src/main/scala/rocket/CSR.scala
+--- a/src/main/scala/rocket/CSR.scala
++++ b/src/main/scala/rocket/CSR.scala
+@@ -123,6 +123,14 @@
+   val ssip = Bool()
+   val usip = Bool()
+ }
++
++// class MISR extends Bundle {
++//   val isr = Bool()
++// }
++
++// class MKey extends Bundle {
++//   val mkey = UInt(64.W)
++// }
+ 
+ class Envcfg extends Bundle {
+   val stce = Bool() // only for menvcfg/henvcfg
+@@ -305,6 +313,9 @@
+   val scontext = Output(UInt(coreParams.scontextWidth.W))
+   val fiom = Output(Bool())
+ 
++  val isr_enabled = Output(Bool())
++  val isr_key = Output(UInt(32.W))
++
+   val vector = usingVector.option(new Bundle {
+     val vconfig = Output(new VConfig())
+     val vstart = Output(UInt(maxVLMax.log2.W))
+@@ -519,6 +530,9 @@
+   val reg_rnmie = RegInit(true.B)
+   val nmie = reg_rnmie
+ 
++  val reg_misr = RegInit(false.B)
++  val reg_mkey = RegInit(0.U(32.W))
++
+   val reg_menvcfg = RegInit(0.U.asTypeOf(new Envcfg))
+   val reg_senvcfg = RegInit(0.U.asTypeOf(new Envcfg))
+   val reg_henvcfg = RegInit(0.U.asTypeOf(new Envcfg))
+@@ -655,7 +669,9 @@
+     CSRs.mepc -> readEPC(reg_mepc).sextTo(xLen),
+     CSRs.mtval -> reg_mtval.sextTo(xLen),
+     CSRs.mcause -> reg_mcause,
+-    CSRs.mhartid -> io.hartid)
++    CSRs.mhartid -> io.hartid,
++    CSRs.misr -> reg_misr,
++    CSRs.mkey -> reg_mkey)
+ 
+   val debug_csrs = if (!usingDebug) LinkedHashMap() else LinkedHashMap[Int,Bits](
+     CSRs.dcsr -> reg_dcsr.asUInt,
+@@ -785,6 +801,8 @@
+   // implementation-defined CSRs
+   def generateCustomCSR(csr: CustomCSR, csr_io: CustomCSRIO) = {
+     require(csr.mask >= 0 && csr.mask.bitLength <= xLen)
++    // val temp = csr.id
++    // assert(!read_mapping.contains(csr.id), "[CSR] Already contains " + temp)
+     require(!read_mapping.contains(csr.id))
+     val reg = csr.init.map(init => RegInit(init.U(xLen.W))).getOrElse(Reg(UInt(xLen.W)))
+     val read = io.rw.cmd =/= CSR.N && io.rw.addr === csr.id.U
+@@ -908,7 +926,8 @@
+     io_dec.fp_csr := decodeFast(fp_csrs.keys.toList)
+     io_dec.rocc_illegal := io.status.xs === 0.U || reg_mstatus.v && reg_vsstatus.xs === 0.U || !reg_misa('x'-'a')
+     val csr_addr_legal = reg_mstatus.prv >= CSR.mode(addr) ||
+-      usingHypervisor.B && !reg_mstatus.v && reg_mstatus.prv === PRV.S.U && CSR.mode(addr) === PRV.H.U
++      usingHypervisor.B && !reg_mstatus.v && reg_mstatus.prv === PRV.S.U && CSR.mode(addr) === PRV.H.U ||
++      (addr === CSRs.misr.U || addr === CSRs.mkey.U)
+     val csr_exists = decodeAny(read_mapping)
+     io_dec.read_illegal := !csr_addr_legal ||
+       !csr_exists ||
+@@ -1005,6 +1024,9 @@
+   io.gstatus.sd := io.gstatus.fs.andR || io.gstatus.xs.andR || io.gstatus.vs.andR
+   io.gstatus.uxl := (if (usingUser) log2Ceil(xLen) - 4 else 0).U
+   io.gstatus.sd_rv32 := (xLen == 32).B && io.gstatus.sd
++
++  io.isr_enabled := reg_misr
++  io.isr_key := reg_mkey
+ 
+   val exception = insn_call || insn_break || io.exception
+   assert(PopCount(insn_ret :: insn_call :: insn_break :: io.exception :: Nil) <= 1.U, "these conditions must be mutually exclusive")
+@@ -1273,6 +1295,9 @@
+     when (decoded_addr(CSRs.mcause))   { reg_mcause := wdata & ((BigInt(1) << (xLen-1)) + (BigInt(1) << whichInterrupt.getWidth) - 1).U }
+     when (decoded_addr(CSRs.mtval))    { reg_mtval := wdata }
+ 
++    when (decoded_addr(CSRs.misr)) { reg_misr := wdata }
++    when (decoded_addr(CSRs.mkey)) { reg_mkey := wdata }
++
+     if (usingNMI) {
+       val new_mnstatus = wdata.asTypeOf(new MNStatus())
+       when (decoded_addr(CustomCSRs.mnscratch)) { reg_mnscratch := wdata }
+diff --git a/src/main/scala/rocket/Instructions.scala b/src/main/scala/rocket/Instructions.scala
+--- a/src/main/scala/rocket/Instructions.scala
++++ b/src/main/scala/rocket/Instructions.scala
+@@ -1261,6 +1261,10 @@
+   val mncause = 0x742
+   val mnstatus = 0x744
+   val mseccfgh = 0x757
++
++  val misr = 0xbc0 // 0x35d
++  val mkey = 0xbc1 // 0x35e
++
+   val mcycleh = 0xb80
+   val minstreth = 0xb82
+   val mhpmcounter3h = 0xb83
+@@ -1439,6 +1443,10 @@
+     res += miselect
+     res += mireg
+     res += mtopei
++
++    res += misr
++    res += mkey
++
+     res += pmpcfg0
+     res += pmpcfg1
+     res += pmpcfg2
+diff --git a/src/main/scala/rocket/IBuf.scala b/src/main/scala/rocket/IBuf.scala
+--- a/src/main/scala/rocket/IBuf.scala
++++ b/src/main/scala/rocket/IBuf.scala
+@@ -25,6 +25,8 @@
+     val pc = Output(UInt(vaddrBitsExtended.W))
+     val btb_resp = Output(new BTBResp())
+     val inst = Vec(retireWidth, Decoupled(new Instruction))
++    val isr_enabled = Input(Bool())
++    val isr_key = Input(UInt(32.W))
+   })
+ 
+   // This module is meant to be more general, but it's not there yet
+@@ -69,7 +71,11 @@
+   val icData = shiftInsnLeft(Cat(io.imem.bits.data, Fill(fetchWidth, io.imem.bits.data(coreInstBits-1, 0))), icShiftAmt)
+     .extract(3*fetchWidth*coreInstBits-1, 2*fetchWidth*coreInstBits)
+   val icMask = (~0.U((fetchWidth*coreInstBits).W) << (nBufValid << log2Ceil(coreInstBits)))(fetchWidth*coreInstBits-1,0)
+-  val inst = icData & icMask | buf.data & ~icMask
++
++  val _inst = icData & icMask | buf.data & ~icMask
++  val is_compressed = ((_inst ^ io.isr_key) & "b11".U) =/= "b11".U
++  val isr_key_masked = io.isr_key & Mux(is_compressed, "hFFFF".U, "hFFFFFFFF".U)
++  val inst = _inst ^ Mux(io.isr_enabled, isr_key_masked, 0.U)
+ 
+   val valid = (UIntToOH(nValid) - 1.U)(fetchWidth-1, 0)
+   val bufMask = UIntToOH(nBufValid) - 1.U
+diff --git a/src/main/scala/rocket/RocketCore.scala b/src/main/scala/rocket/RocketCore.scala
+--- a/src/main/scala/rocket/RocketCore.scala
++++ b/src/main/scala/rocket/RocketCore.scala
+@@ -778,6 +778,9 @@
+   val id_sboard_hazard = checkHazards(hazard_targets, rd => sboard.read(rd) && !id_sboard_clear_bypass(rd))
+   sboard.set(wb_set_sboard && wb_wen, wb_waddr)
+ 
++  ibuf.io.isr_enabled := csr.io.isr_enabled && (csr.io.status.prv === 0.U)
++  ibuf.io.isr_key := csr.io.isr_key
++
+   // stall for RAW/WAW hazards on CSRs, loads, AMOs, and mul/div in execute stage.
+   val ex_cannot_bypass = ex_ctrl.csr =/= CSR.N || ex_ctrl.jalr || ex_ctrl.mem || ex_ctrl.mul || ex_ctrl.div || ex_ctrl.fp || ex_ctrl.rocc
+   val data_hazard_ex = ex_ctrl.wxd && checkHazards(hazard_targets, _ === ex_waddr)

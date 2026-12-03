@@ -1,0 +1,27 @@
+# Verification
+
+## Comparison with the saved prototype
+
+The regenerated `rocket64b1` outputs below match the December 2024 Arty files byte for byte. The ROM comparison uses its executable section because the ELF contains build paths in debug information.
+
+| Rebuilt data | Bytes | SHA-256 of the matching data |
+| --- | ---: | --- |
+| `system-arty-a7-100t.v` | 9,383,454 | `be282ac801725ea700eca88b70ced2ca6a39927f02b076128b1d97b90605ab3e` |
+| `rocket.vhdl` | 49,311 | `f7f435fdeecfe4679918b8dbf1ee2f40d3f148c42ebd2e1ecb59441675084c18` |
+| `system-arty-a7-100t.dts` | 5,292 | `117786e58bef25babdce13519e2ae08dacae8ef2946795503bab68ab329b5d9b` |
+| `bootrom.elf` section `.text` | 61,384 | `0e5576f3f956a3c82b6a527e7776e7649eddb76dea461a44860f6ff2b1ceaa9a` |
+
+The archived February application provides a second independent check. Running the recovered encoder on its plain `can_noisr` ELF with the prototype key and the Keystone toolchain's `objcopy` reproduced the complete archived encoded `can` ELF. The packaged application in this repository is built from the bounded CAN source described in the [reconstruction notes](reconstruction.md).
+
+## Checks available in a new checkout
+
+- `/usr/bin/cmake --build build --target verify` builds the complete board and SD image. It checks the firmware's Keystone entry points, the 64-bit RISC-V binaries, the Linux module's version string against the kernel, and the enclave package's contents and launch arguments. It independently decodes the package's 16- and 32-bit instructions and compares them with the linked eapp. A host test feeds two eight-word updates, crosses a frame-read boundary, and checks both steering replies.
+- The SD verification reads the MBR and ext4 UUID and extracts files from both partitions. It compares the embedded firmware, kernel, module, and enclave package with the build outputs. It checks the initrd against its release checksum and the boot menu against the root filesystem UUID.
+- FPGA verification checks the Arty part in the bitstream, the flash image's Intel HEX records and checksums, routed timing, and design-rule violations. The full reports are `build/out/timing.rpt` and `build/out/drc.rpt`.
+- `/usr/bin/cmake --build build --target rtl-test` runs the optional Verilator test on the actual generated IBuf. With ISR enabled and disabled, it checks ordinary RV64 and compressed instructions, including expansion and preservation of the adjacent halfword. This check passed with Verilator 5.020.
+
+After a partial build, `python3 tools/verify.py --build build --only software` checks the firmware, Linux and enclave artifacts. Use `--only image`, `--only enclave`, or `--only fpga` to check just that product.
+
+## Board execution
+
+Verification on the build host covers artifact contents and simulated instruction fetch. Booting the SD image on an Arty A7-100T, loading the driver, claiming the MMIO device and exchanging frames with a physical MCP25625 remain hardware checks.

@@ -1,0 +1,144 @@
+diff --git a/patches/opensbi/objects.mk b/patches/opensbi/objects.mk
+--- a/patches/opensbi/objects.mk
++++ b/patches/opensbi/objects.mk
+@@ -2,7 +2,15 @@
+ # SPDX-License-Identifier: BSD-2-Clause
+ #
+ 
+-PLATFORM_RISCV_XLEN = 64
++KEYSTONE_SDK ?= $(src_dir)/../../keystone/sdk
++KEYSTONE_PLATFORM=vivado-risc-v
++KEYSTONE_SOURCES=$(src_dir)/lib/utils/sm
++KEYSTONE_HEADERS=$(src_dir)/include/sbi_utils/sm
++
++$(info src_dir is [${src_dir}])
++$(info build_dir is [${build_dir}])
++
++PLATFORM_RISCV_XLEN=64
+ 
+ FW_TEXT_START=0x80000000
+ FW_DYNAMIC=n
+@@ -22,3 +30,21 @@
+ FW_PAYLOAD_ALIGN=0x1000
+ 
+ platform-objs-y += platform.o
++
++# --- sm/plat config.mk --- #
++platform-cflags-y = -I$(KEYSTONE_HEADERS) -I$(src_dir)/platform/$(KEYSTONE_PLATFORM)/include -I$(KEYSTONE_SDK)/include/shared
++# libsbiutils-cflags-y = -I$(KEYSTONE_HEADERS)/src -I$(src_dir)/platform/$(KEYSTONE_PLATFORM)/include -I$(KEYSTONE_SDK)/include/shared
++
++# --- sm/plat objects.mk --- #
++platform-genflags-y += "-DTARGET_PLATFORM_HEADER=\"platform/$(KEYSTONE_PLATFORM)/platform.h\""
++
++include $(KEYSTONE_SOURCES)/objects.mk
++# platform-objs-y += $(addprefix $(KEYSTONE_SOURCES)/,$(subst .c,.o,$(keystone-sm-sources)))
++libsbiutils-objs-y += $(addprefix sm/,$(subst .c,.o,$(keystone-sm-sources)))
++libsbiutils-objs-y += sm/platform/$(KEYSTONE_PLATFORM)/platform.o
++# libsbiutils-objs-y += $(subst .c,.o,$(keystone-sm-sources))
++
++carray-platform_override_modules-y += platform
++
++$(info platform objs $(platform-objs-y))
++$(info sbiutils objs $(libsbiutils-objs-y))
+diff --git a/patches/opensbi/platform.c b/patches/opensbi/platform.c
+--- a/patches/opensbi/platform.c
++++ b/patches/opensbi/platform.c
+@@ -16,6 +16,7 @@
+ #include <sbi_utils/serial/fdt_serial.h>
+ #include <sbi_utils/timer/fdt_timer.h>
+ #include <sbi_utils/ipi/fdt_ipi.h>
++#include <sbi_utils/sm/sm.h>
+ 
+ #define SR_RX_FIFO_VALID_DATA   (1 << 0) /* data in receive FIFO */
+ #define SR_RX_FIFO_FULL         (1 << 1) /* receive FIFO full    */
+@@ -84,6 +85,66 @@
+ 
+ static u32 generic_hart_index2id[SBI_HARTMASK_MAX_BITS] = { 0 };
+ 
++#include "carot_isr_key.h"
++
++#define misr 0xbc0 // 0x35d
++#define mkey 0xbc1 // 0x35e
++
++void write_csr(uint64_t csr, uint64_t value) {
++    switch (csr) {
++        case misr:
++            __asm__ volatile ("csrw %0, %1" :: "i"(misr), "r"(value));
++            break;
++        case mkey:
++            __asm__ volatile ("csrw %0, %1" :: "i"(mkey), "r"(value));
++            break;
++    }
++}
++
++uint64_t read_csr(uint64_t csr) {
++    uint64_t value = 0;
++    switch (csr) {
++        case misr:
++    	    __asm__ volatile ("csrr %0, %1" : "=r"(value) : "i"(misr));
++    	    break;
++    	case mkey:
++    	    __asm__ volatile ("csrr %0, %1" : "=r"(value) : "i"(mkey));
++    	    break;
++    }
++    return value;
++}
++
++static void test_csr()
++{
++    uint64_t write_misr = 0x0F0F0F0F0F0F0F0F;
++    uint64_t write_mkey = CAROT_ISR_KEY;
++    
++    sbi_printf("Testing misr in OpenSBI\n");
++    sbi_printf("Init: 0x%lx\n", read_csr(misr));
++    write_csr(misr, write_misr);
++    sbi_printf("W: 0x%lx, R: 0x%lx\n", write_misr, read_csr(misr));
++    write_csr(misr, 0LU);
++    sbi_printf("W: 0x%lx, R: 0x%lx\n", 0LU, read_csr(misr));
++    
++    sbi_printf("Testing mkey in OpenSBI\n");
++    sbi_printf("Init: 0x%lx\n", read_csr(mkey));
++    write_csr(mkey, write_mkey);
++    sbi_printf("W: 0x%lx, R: 0x%lx\n", write_mkey, read_csr(mkey));
++    // write_csr(mkey, 0LU);
++    // sbi_printf("W: 0x%lx, R: 0x%lx\n", 0LU, read_csr(mkey));
++}
++
++static int rocket_final_init(bool cold_boot)
++{
++	test_csr();
++
++	void * fdt = sbi_scratch_thishart_arg1_ptr();
++	
++	sm_init(cold_boot, fdt);
++
++	return 0;
++}
++
+ const struct sbi_platform_operations platform_ops = {
+     .console_init = console_init,
+     .irqchip_init = fdt_irqchip_init,
+@@ -92,6 +153,7 @@
+     .ipi_exit = fdt_ipi_exit,
+     .timer_init = fdt_timer_init,
+     .timer_exit = fdt_timer_exit,
++    .final_init = rocket_final_init,
+ };
+ 
+ struct sbi_platform platform = {
+@@ -104,6 +166,7 @@
+     .hart_stack_size = SBI_PLATFORM_DEFAULT_HART_STACK_SIZE,
+     .heap_size = SBI_PLATFORM_DEFAULT_HEAP_SIZE(0),
+     .platform_ops_addr = (unsigned long)&platform_ops
++    
+ };
+ 
+ unsigned long fw_platform_init(unsigned long arg0, unsigned long arg1,
+diff --git a/patches/opensbi/configs/defconfig b/patches/opensbi/configs/defconfig
+--- a/patches/opensbi/configs/defconfig
++++ b/patches/opensbi/configs/defconfig
+@@ -9,3 +9,4 @@
+ CONFIG_FDT_TIMER=y
+ CONFIG_FDT_TIMER_MTIMER=y
+ CONFIG_FDT_TIMER_PLMT=y
++CONFIG_KEYSTONE=y

@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.16)
+project(carot_can LANGUAGES C CXX)
+add_executable(can can.c)
+target_include_directories(can PRIVATE "${KEYSTONE_SDK_DIR}/include")
+target_link_options(can PRIVATE -static)
+target_link_libraries(can PRIVATE "${KEYSTONE_SDK_DIR}/lib/libkeystone-eapp.a" m)
+add_executable(can-runner host.cpp)
+target_include_directories(can-runner PRIVATE "${KEYSTONE_SDK_DIR}/include")
+target_link_libraries(can-runner PRIVATE "${KEYSTONE_SDK_DIR}/lib/libkeystone-host.a"
+                                        "${KEYSTONE_SDK_DIR}/lib/libkeystone-edge.a")

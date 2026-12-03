@@ -1,0 +1,488 @@
+diff --git a/sm/src/Kconfig b/sm/src/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/sm/src/Kconfig
+@@ -0,0 +1,9 @@
++# SPDX-License-Identifier: BSD-2-Clause
++
++menu "Keystone SM Support"
++
++config KEYSTONE
++	bool "Enable Keystone SM"
++	default y
++
++endmenu
+diff --git a/sm/src/device.c b/sm/src/device.c
+--- a/sm/src/device.c
++++ b/sm/src/device.c
+@@ -23,7 +23,7 @@
+ 
+ // By default, search the device tree at /soc (can be overriden)
+ #ifndef DEV_SEARCH_BASE
+-#define DEV_SEARCH_BASE "/soc"
++#define DEV_SEARCH_BASE "/io-bus"
+ #endif
+ 
+ // Ignore some compatibles if requested by the platform
+@@ -54,7 +54,7 @@
+ 
+ #if NUM_DISABLED_DEVS
+ static struct keystone_device disabled_devs[NUM_DISABLED_DEVS];
+-#endif // NUM_NONSECURE_DEVS
++#endif // NUM_DISABLED_DEVS
+ 
+ int fdt_init_pmp_devices(void *fdt) {
+     int i, ret, status_len, secure_status_len, name_len;
+@@ -94,7 +94,9 @@
+     size_cells = fdt_size_cells(fdt, bus_offset);
+ 
+     fdt_for_each_subnode(dev_offset, fdt, bus_offset) {
+-#ifdef DEV_IGNORED
++	const char *dev_name = fdt_get_name(fdt, dev_offset, NULL);
++	sbi_printf("[SM] checking %s\n", dev_name);
++#ifdef DEV_IGNORED	
+         // Check if we should ignore this device
+         compatible = fdt_getprop(fdt, dev_offset, "compatible", &compatible_len);
+         if(compatible) {
+@@ -131,6 +133,7 @@
+         // specifically need to manage them through PMP.
+ 
+         if(IS_SECURE_DEVICE || IS_NONSECURE_DEVICE || IS_DISABLED_DEVICE) {
++            sbi_printf("[SM] registering %s\n", dev_name);
+             // This is a node which we need to register
+             name = fdt_get_name(fdt, dev_offset, &name_len);
+             if(!name || name_len >= DEV_NAMELEN) {
+@@ -167,6 +170,7 @@
+             }
+ 
+             if(IS_SECURE_DEVICE) {
++            	sbi_printf("     is a secure device: %s\n", dev_name);
+                 if(num_secure_devs >= NUM_SECURE_DEVS) {
+                     sbi_printf("[SM] too many secure devices specified\n");
+                     goto _fail;
+@@ -178,6 +182,7 @@
+                 num_secure_devs++;
+ #endif // NUM_SECURE_DEVS
+             } else if(IS_NONSECURE_DEVICE) {
++            	sbi_printf("     is a nonsecure device: %s\n", dev_name);
+                 if(num_nonsecure_devs >= NUM_NONSECURE_DEVS) {
+                     sbi_printf("[SM] too many nonsecure devices specified\n");
+                     goto _fail;
+@@ -190,6 +195,7 @@
+ #endif // NUM_NONSECURE_DEVS
+             } else if(IS_DISABLED_DEVICE) {
+                 if(num_disabled_devs >= NUM_DISABLED_DEVS) {
++            	sbi_printf("     is a disabled device: %s\n", dev_name);
+                     sbi_printf("[SM] too many disabled devices specified\n");
+                     goto _fail;
+                 }
+@@ -202,6 +208,18 @@
+             }
+         }
+     }
++    
++    sbi_printf("[SM] secure devices:\n");
++    for (int i = 0; i < num_secure_devs; i++)
++    	sbi_printf("     %s\n", secure_devs[i].devname);
++    sbi_printf("[SM] nonsecure devices:\n");
++    for (int i = 0; i < num_nonsecure_devs; i++)
++    	sbi_printf("     %s\n", nonsecure_devs[i].devname);
++    #if NUM_DISABLED_DEVS
++    sbi_printf("[SM] disabled devices:\n");
++    for (int i = 0; i < num_disabled_devs; i++)
++    	sbi_printf("     %s\n", disabled_devs[i].devname);
++    #endif // NUM_DISABLED_DEVS
+ 
+     return 0;
+ 
+@@ -213,6 +231,7 @@
+ 
+ region_id sm_claim_secure_device(const char *devname)
+ {
++    sbi_printf("[SM] trying to claim device %s\n", devname);
+     __attribute__((unused)) int i;
+     if(!devname) {
+         return -1;
+@@ -220,14 +239,19 @@
+ 
+ #if NUM_SECURE_DEVS
+     for(i = 0; i < MIN(num_secure_devs, NUM_SECURE_DEVS); i++) {
++    	sbi_printf("     checking %s\n", secure_devs[i].devname);
+         if(strcmp(secure_devs[i].devname, devname) == 0) {
++            sbi_printf("     match found\n");
+             if(!secure_devs[i].claimed) {
+                 secure_devs[i].claimed = true;
++                sbi_printf("     claimed match\n");
+                 return secure_devs[i].region_id;
+             }
+         }
+     }
+ #endif // NUM_SECURE_DEVS
++
++    sbi_printf("     no match found\n");
+ 
+     // no match
+     return -1;
+@@ -235,6 +259,7 @@
+ 
+ region_id sm_release_secure_device(const char *devname)
+ {
++    sbi_printf("[SM] trying to release device %s\n", devname);
+     __attribute__((unused)) int i;
+     if(!devname) {
+         return -1;
+diff --git a/sm/src/enclave.c b/sm/src/enclave.c
+--- a/sm/src/enclave.c
++++ b/sm/src/enclave.c
+@@ -43,6 +43,9 @@
+ static inline void context_switch_to_enclave(struct sbi_trap_regs* regs,
+                                                 enclave_id eid,
+                                                 int load_parameters){
++  // Enable ISR
++  enable_isr(1, eid);
++  
+   /* save host context */
+   swap_prev_state(&enclaves[eid].threads[0], regs, 1);
+   swap_prev_mepc(&enclaves[eid].threads[0], regs, regs->mepc);
+@@ -96,6 +99,8 @@
+ static inline void context_switch_to_host(struct sbi_trap_regs *regs,
+     enclave_id eid,
+     int return_on_resume){
++  // Disable ISR
++  enable_isr(0, eid);
+ 
+   // ensure nonsecure-only devices are remapped
+   device_switch_to_host();
+@@ -697,6 +702,8 @@
+ }
+ 
+ unsigned long claim_mmio(uintptr_t dev_string, enclave_id eid) {
++    sbi_printf("[SM] checking if region exists for %s\n", (const char *) dev_string);
++
+     int i;
+     region_id rid;
+ 
+@@ -736,3 +743,23 @@
+     // Could not find the region to release
+     return -1;
+ }
++
++unsigned long enable_isr(uint8_t enable, enclave_id eid) {
++    unsigned long val;
++    __asm__ volatile ("csrw %0, %1" :: "i"(0xbc0), "r"(enable));
++    __asm__ volatile ("csrr %0, %1" : "=r"(val) : "i"(0xbc0));
++    if ((val & 0x1) == enable)
++      return 0;
++
++    return -1;
++}
++
++unsigned long set_isr_key(uint32_t key, enclave_id eid) {
++    unsigned long val;
++    __asm__ volatile ("csrw %0, %1" :: "i"(0xbc1), "r"(key));
++    __asm__ volatile ("csrr %0, %1" : "=r"(val) : "i"(0xbc1));
++    if ((val & 0xFFFFFFFF) == key)
++      return 0;
++
++    return -1;
++}
+\ No newline at end of file
+diff --git a/sm/src/enclave.h b/sm/src/enclave.h
+--- a/sm/src/enclave.h
++++ b/sm/src/enclave.h
+@@ -129,6 +129,8 @@
+ unsigned long get_sealing_key(uintptr_t seal_key, uintptr_t key_ident, size_t key_ident_size, enclave_id eid);
+ unsigned long claim_mmio(uintptr_t dev_string, enclave_id eid);
+ unsigned long release_mmio(uintptr_t dev_string, enclave_id eid);
++unsigned long enable_isr(uint8_t enable, enclave_id eid);
++unsigned long set_isr_key(uint32_t key, enclave_id eid);
+ // interrupt handlers
+ void sbi_trap_handler_keystone_enclave(struct sbi_trap_regs *regs);
+ #endif
+diff --git a/sm/src/ipi.c b/sm/src/ipi.c
+--- a/sm/src/ipi.c
++++ b/sm/src/ipi.c
+@@ -10,6 +10,8 @@
+ 
+ void sbi_pmp_ipi_local_update(struct sbi_tlb_info *__info)
+ {
++  // Might need to call sbi_pmu_ctr_incr_fw(SBI_PMU_KEYSTONE_RCVD)
++
+   struct sbi_pmp_ipi_info* info = (struct sbi_pmp_ipi_info *) __info;
+   if (info->type == SBI_PMP_IPI_TYPE_SET) {
+     pmp_set_keystone(info->rid, (uint8_t) info->perm);
+@@ -26,7 +28,8 @@
+   sbi_hsm_hart_interruptible_mask(sbi_domain_thishart_ptr(), 0, &mask);
+ 
+   SBI_TLB_INFO_INIT(&tlb_info, type, 0, region_idx, perm,
+-      sbi_pmp_ipi_local_update, source_hart);
++      SBI_TLB_KEYSTONE, source_hart);
++  /*    sbi_pmp_ipi_local_update, source_hart);*/
+   sbi_tlb_request(mask, 0, &tlb_info);
+ }
+ 
+diff --git a/sm/src/objects.mk b/sm/src/objects.mk
+--- a/sm/src/objects.mk
++++ b/sm/src/objects.mk
+@@ -1,13 +1,16 @@
+ #############
+ ## Headers ##
+ #############
++
++PLATFORM=rocket
++CRYPTO=y
+ 
+ # General headers
+ keystone-sm-headers += sm_assert.h cpu.h enclave.h ipi.h mprv.h page.h platform-hook.h \
+                         pmp.h safe_math_util.h sm.h sm-sbi.h sm-sbi-opensbi.h thread.h
+ 
+ # Crypto headers
+-ifneq ($(KEYSTONE_SM_NO_CRYPTO),y)
++ifneq ($(CRYPTO),n)
+ keystone-sm-headers += crypto.h ed25519/ed25519.h ed25519/fe.h ed25519/fixedint.h \
+                         ed25519/ge.h ed25519/precomp_data.h ed25519/sc.h \
+                         hkdf_sha3_512/hkdf_sha3_512.h hmac_sha3/hmac_sha3.h \
+@@ -15,11 +18,7 @@
+ endif
+ 
+ # Platform headers
+-keystone-sm-headers += platform/$(KEYSTONE_PLATFORM)/platform.h
+-
+-ifeq ($(KEYSTONE_PLATFORM),sifive/fu540)
+-	keystone-sm-headers += platform/sifive/fu540/waymasks.h
+-endif
++keystone-sm-headers += platform/$(PLATFORM)/platform.h
+ 
+ # Plugin headers
+ keystone-sm-headers += plugins/multimem.h plugins/plugins.h
+@@ -33,7 +32,7 @@
+                         thread.c mprv.c sbi_trap_hack.c trap.c ipi.c device.c
+ 
+ # Crypto
+-ifneq ($(KEYSTONE_SM_NO_CRYPTO),y)
++ifneq ($(CRYPTO),n)
+ keystone-sm-sources += crypto.c sha3/sha3.c ed25519/fe.c ed25519/ge.c ed25519/keypair.c \
+                         ed25519/sc.c ed25519/sign.c hkdf_sha3_512/hkdf_sha3_512.c \
+                         hmac_sha3/hmac_sha3.c
+diff --git a/sm/src/platform/vivado-risc-v/platform.c b/sm/src/platform/vivado-risc-v/platform.c
+new file mode 100644
+--- /dev/null
++++ b/sm/src/platform/vivado-risc-v/platform.c
+@@ -0,0 +1,78 @@
++/* Default platform does nothing special here */
++#include "../../enclave.h"
++#include <sbi/sbi_string.h>
++
++unsigned long platform_init_global_once(){
++  return SBI_ERR_SM_ENCLAVE_SUCCESS;
++}
++
++unsigned long platform_init_global(){
++  return SBI_ERR_SM_ENCLAVE_SUCCESS;
++}
++
++void platform_init_enclave(struct enclave* enclave){
++  return;
++}
++
++void platform_destroy_enclave(struct enclave* enclave){
++  return;
++}
++
++unsigned long platform_create_enclave(struct enclave* enclave){
++  return SBI_ERR_SM_ENCLAVE_SUCCESS;
++}
++
++void platform_switch_to_enclave(struct enclave* enclave){
++  return;
++}
++
++void platform_switch_from_enclave(struct enclave* enclave){
++  return;
++}
++
++uint64_t platform_random(){
++#pragma message("Platform has no entropy source, this is unsafe. TEST ONLY")
++  static uint64_t w = 0, s = 0xb5ad4eceda1ce2a9;
++
++  unsigned long cycles;
++  asm volatile ("rdcycle %0" : "=r" (cycles));
++
++  // from Middle Square Weyl Sequence algorithm
++  uint64_t x = cycles;
++  x *= x;
++  x += (w += s);
++  return (x>>32) | (x<<32);
++}
++
++// Initialization functions
++/*
++void sm_copy_key(void)
++{
++  sbi_memset(sm_hash, 0, MDSIZE);
++  sbi_memset(sm_signature, 0, SIGNATURE_SIZE);
++  sbi_memset(sm_public_key, 0, PUBLIC_KEY_SIZE);
++  sbi_memset(sm_private_key, 0, PRIVATE_KEY_SIZE);
++  sbi_memset(dev_public_key, 0, PUBLIC_KEY_SIZE);
++}
++*/
++
++static byte * sanctum_dev_public_key  = (byte *)0x88000020;
++static byte * sanctum_sm_hash         = (byte *)0x88000080;
++static byte * sanctum_sm_public_key   = (byte *)0x880000C0;
++static byte * sanctum_sm_secret_key   = (byte *)0x880000E0;
++static byte * sanctum_sm_signature    = (byte *)0x88000120;
++
++extern byte sm_hash[MDSIZE];
++extern byte sm_signature[SIGNATURE_SIZE];
++extern byte sm_public_key[PUBLIC_KEY_SIZE];
++extern byte sm_private_key[PRIVATE_KEY_SIZE];
++extern byte dev_public_key[PUBLIC_KEY_SIZE];
++
++void sm_copy_key(void)
++{
++  sbi_memcpy(sm_hash, sanctum_sm_hash, MDSIZE);
++  sbi_memcpy(sm_signature, sanctum_sm_signature, SIGNATURE_SIZE);
++  sbi_memcpy(sm_public_key, sanctum_sm_public_key, PUBLIC_KEY_SIZE);
++  sbi_memcpy(sm_private_key, sanctum_sm_secret_key, PRIVATE_KEY_SIZE);
++  sbi_memcpy(dev_public_key, sanctum_dev_public_key, PUBLIC_KEY_SIZE);
++}
+diff --git a/sm/src/platform/vivado-risc-v/platform.h b/sm/src/platform/vivado-risc-v/platform.h
+new file mode 100644
+--- /dev/null
++++ b/sm/src/platform/vivado-risc-v/platform.h
+@@ -0,0 +1,34 @@
++
++#ifndef _PLATFORM_H_
++#define _PLATFORM_H_
++
++// No special data needed for default platform
++struct platform_enclave_data{
++
++};
++
++// Enclave configuration
++#define ENCL_MAX                16
++#define ENCLAVE_REGIONS_MAX     8
++
++// SM configuration
++#define SMM_BASE                0x80000000
++#define SMM_SIZE                0x200000
++
++// PMP configuration
++#define PMP_N_REG               8
++#define PMP_MAX_N_REGION        16
++
++// CPU configuration
++#define MAX_HARTS               5
++
++// Device configuration
++#define DEV_NAMELEN             64
++#define NUM_SECURE_DEVS         1
++#define NUM_NONSECURE_DEVS      3
++#define NUM_DISABLED_DEVS       0
++
++// Initialization functions
++void sm_copy_key(void);
++
++#endif // _PLATFORM_H_
+diff --git a/sm/src/sm-sbi-opensbi.c b/sm/src/sm-sbi-opensbi.c
+--- a/sm/src/sm-sbi-opensbi.c
++++ b/sm/src/sm-sbi-opensbi.c
+@@ -15,9 +15,12 @@
+ #include "cpu.h"
+ 
+ static int sbi_ecall_keystone_enclave_handler(unsigned long extid, unsigned long funcid,
+-                     const struct sbi_trap_regs *regs,
++                     struct sbi_trap_regs *regs,
++                     struct sbi_ecall_return *out)
++/*
+                      unsigned long *out_val,
+                      struct sbi_trap_info *out_trap)
++*/
+ {
+   uintptr_t retval;
+ 
+@@ -35,7 +38,8 @@
+ 
+   switch (funcid) {
+     case SBI_SM_CREATE_ENCLAVE:
+-      retval = sbi_sm_create_enclave(out_val, regs->a0);
++      // retval = sbi_sm_create_enclave(out_val, regs->a0);
++      retval = sbi_sm_create_enclave(&(out->value), regs->a0);
+       break;
+     case SBI_SM_DESTROY_ENCLAVE:
+       retval = sbi_sm_destroy_enclave(regs->a0);
+@@ -49,7 +53,8 @@
+       __builtin_unreachable();
+       break;
+     case SBI_SM_RANDOM:
+-      *out_val = sbi_sm_random();
++      // *out_val = sbi_sm_random();
++      out->value = sbi_sm_random();
+       retval = 0;
+       break;
+     case SBI_SM_ATTEST_ENCLAVE:
+@@ -63,6 +68,12 @@
+       break;
+     case SBI_SM_RELEASE_MMIO:
+       retval = sbi_sm_release_mmio(regs->a0);
++      break;
++    case SBI_SM_ENABLE_ISR:
++      retval = sbi_sm_enable_isr(regs->a0);
++      break;
++    case SBI_SM_SET_ISR_KEY:
++      retval = sbi_sm_set_isr_key(regs->a0);
+       break;
+     case SBI_SM_STOP_ENCLAVE:
+       retval = sbi_sm_stop_enclave((struct sbi_trap_regs*) regs, regs->a0);
+diff --git a/sm/src/sm-sbi.c b/sm/src/sm-sbi.c
+--- a/sm/src/sm-sbi.c
++++ b/sm/src/sm-sbi.c
+@@ -88,6 +88,7 @@
+ 
+ unsigned long sbi_sm_claim_mmio(uintptr_t dev_string)
+ {
++    sbi_printf("[SM] SBI request to claim %s\n", (const char *) dev_string);
+     unsigned long ret;
+     ret = claim_mmio(dev_string, cpu_get_enclave_id());
+     return ret;
+@@ -97,6 +98,22 @@
+ {
+     unsigned long ret;
+     ret = release_mmio(dev_string, cpu_get_enclave_id());
++    return ret;
++}
++
++unsigned long sbi_sm_enable_isr(uint8_t enable)
++{
++    sbi_printf("[SM] SBI request to %s ISR\n", enable ? "enable" : "disable");
++    unsigned long ret;
++    ret = enable_isr(enable, cpu_get_enclave_id());
++    return ret;
++}
++
++unsigned long sbi_sm_set_isr_key(uint32_t key)
++{
++    sbi_printf("[SM] SBI request to set ISR key: 0x%x\n", key);
++    unsigned long ret;
++    ret = set_isr_key(key, cpu_get_enclave_id());
+     return ret;
+ }
+ 
+diff --git a/sm/src/sm-sbi.h b/sm/src/sm-sbi.h
+--- a/sm/src/sm-sbi.h
++++ b/sm/src/sm-sbi.h
+@@ -39,6 +39,12 @@
+ sbi_sm_release_mmio(uintptr_t dev_string);
+ 
+ unsigned long
++sbi_sm_enable_isr(uint8_t enable);
++
++unsigned long
++sbi_sm_set_isr_key(uint32_t key);
++
++unsigned long
+ sbi_sm_random(void);
+ 
+ unsigned long

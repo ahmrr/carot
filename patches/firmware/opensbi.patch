@@ -1,0 +1,75 @@
+diff --git a/Kconfig b/Kconfig
+--- a/Kconfig
++++ b/Kconfig
+@@ -22,4 +22,6 @@
+ 
+ source "$(OPENSBI_SRC_DIR)/lib/utils/Kconfig"
+ 
++source "$(OPENSBI_SRC_DIR)/lib/utils/sm/Kconfig"
++
+ source "$(OPENSBI_SRC_DIR)/firmware/Kconfig"
+diff --git a/include/sbi/sbi_ecall_interface.h b/include/sbi/sbi_ecall_interface.h
+--- a/include/sbi/sbi_ecall_interface.h
++++ b/include/sbi/sbi_ecall_interface.h
+@@ -186,6 +186,10 @@
+ 	SBI_PMU_FW_HFENCE_VVMA_RCVD	= 19,
+ 	SBI_PMU_FW_HFENCE_VVMA_ASID_SENT = 20,
+ 	SBI_PMU_FW_HFENCE_VVMA_ASID_RCVD = 21,
++
++	SBI_PMU_KEYSTONE_SENT = 22,
++	SBI_PMU_KEYSTONE_RCVD = 23,
++
+ 	SBI_PMU_FW_MAX,
+ 	/*
+ 	 * Event codes 22 to 255 are reserved for future use.
+diff --git a/include/sbi/sbi_tlb.h b/include/sbi/sbi_tlb.h
+--- a/include/sbi/sbi_tlb.h
++++ b/include/sbi/sbi_tlb.h
+@@ -30,6 +30,7 @@
+ 	SBI_TLB_HFENCE_GVMA,
+ 	SBI_TLB_HFENCE_VVMA_ASID,
+ 	SBI_TLB_HFENCE_VVMA,
++	SBI_TLB_KEYSTONE,
+ 	SBI_TLB_TYPE_MAX,
+ };
+ 
+diff --git a/lib/sbi/sbi_tlb.c b/lib/sbi/sbi_tlb.c
+--- a/lib/sbi/sbi_tlb.c
++++ b/lib/sbi/sbi_tlb.c
+@@ -24,6 +24,8 @@
+ #include <sbi/sbi_platform.h>
+ #include <sbi/sbi_pmu.h>
+ 
++#include <sbi_utils/sm/ipi.h>
++
+ static unsigned long tlb_sync_off;
+ static unsigned long tlb_fifo_off;
+ static unsigned long tlb_fifo_mem_off;
+@@ -202,6 +204,9 @@
+ 		break;
+ 	case SBI_TLB_HFENCE_VVMA:
+ 		sbi_tlb_local_hfence_vvma(data);
++		break;
++	case SBI_TLB_KEYSTONE:
++		sbi_pmp_ipi_local_update(data);
+ 		break;
+ 	default:
+ 		break;
+@@ -389,6 +394,7 @@
+ 	[SBI_TLB_HFENCE_GVMA] = SBI_PMU_FW_HFENCE_GVMA_SENT,
+ 	[SBI_TLB_HFENCE_VVMA_ASID] = SBI_PMU_FW_HFENCE_VVMA_ASID_SENT,
+ 	[SBI_TLB_HFENCE_VVMA] = SBI_PMU_FW_HFENCE_VVMA_SENT,
++	[SBI_TLB_KEYSTONE] = SBI_PMU_KEYSTONE_SENT,
+ };
+ 
+ int sbi_tlb_request(ulong hmask, ulong hbase, struct sbi_tlb_info *tinfo)
+diff --git a/lib/utils/Kconfig b/lib/utils/Kconfig
+--- a/lib/utils/Kconfig
++++ b/lib/utils/Kconfig
+@@ -24,4 +24,6 @@
+ 
+ source "$(OPENSBI_SRC_DIR)/lib/utils/timer/Kconfig"
+ 
++source "$(OPENSBI_SRC_DIR)/lib/utils/sm/Kconfig"
++
+ endmenu

@@ -1,0 +1,28 @@
+diff --git a/include/sbi_utils/sm/enclave.h b/include/sbi_utils/sm/enclave.h
+--- a/include/sbi_utils/sm/enclave.h
++++ b/include/sbi_utils/sm/enclave.h
+@@ -129,8 +129,6 @@
+ unsigned long get_sealing_key(uintptr_t seal_key, uintptr_t key_ident, size_t key_ident_size, enclave_id eid);
+ unsigned long claim_mmio(uintptr_t dev_string, enclave_id eid);
+ unsigned long release_mmio(uintptr_t dev_string, enclave_id eid);
+-unsigned long enable_isr(uint8_t enable, enclave_id eid);
+-unsigned long set_isr_key(uint32_t key, enclave_id eid);
+ // interrupt handlers
+ void sbi_trap_handler_keystone_enclave(struct sbi_trap_regs *regs);
+ #endif
+diff --git a/include/sbi_utils/sm/sm-sbi.h b/include/sbi_utils/sm/sm-sbi.h
+--- a/include/sbi_utils/sm/sm-sbi.h
++++ b/include/sbi_utils/sm/sm-sbi.h
+@@ -39,12 +39,6 @@
+ sbi_sm_release_mmio(uintptr_t dev_string);
+ 
+ unsigned long
+-sbi_sm_enable_isr(uint8_t enable);
+-
+-unsigned long
+-sbi_sm_set_isr_key(uint32_t key);
+-
+-unsigned long
+ sbi_sm_random(void);
+ 
+ unsigned long
