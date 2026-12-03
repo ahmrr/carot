@@ -11,6 +11,8 @@ The regenerated `rocket64b1` outputs below match the December 2024 Arty files by
 | `system-arty-a7-100t.dts` | 5,292 | `117786e58bef25babdce13519e2ae08dacae8ef2946795503bab68ab329b5d9b` |
 | `bootrom.elf` section `.text` | 61,384 | `0e5576f3f956a3c82b6a527e7776e7649eddb76dea461a44860f6ff2b1ceaa9a` |
 
+Vivado synthesized the compact boot ROM form into the same Rocket logic as the archived design. A line-by-line comparison of the two 890,702-line post-synthesis functional Verilog netlists found two differing header comments, recording the date and output path. The complete netlist from the first Verilog timescale directive onward has SHA-256 `0ab25656e78ffde099e3643ef175ee1671242954b932dda6ef59dcf7fec0bd8c` in both builds. Each Rocket IP synthesis report lists 44,068 slice LUTs and 24 block RAM tiles.
+
 The archived February application provides a second independent check. Running the recovered encoder on its plain `can_noisr` ELF with the prototype key and the Keystone toolchain's `objcopy` reproduced the complete archived encoded `can` ELF. The packaged application in this repository is built from the bounded CAN source described in the [reconstruction notes](reconstruction.md).
 
 All 67 monitor source and build files under OpenSBI's `lib/utils/sm` match the late hardware checkout. Its 33 exported monitor headers also match. The packaged host runner was started under RV64 QEMU using the ELF loader and four shared libraries extracted from the new Debian SD image. The loader resolved every dependency and the runner returned its expected result for a missing argument list.

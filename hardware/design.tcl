@@ -36,7 +36,11 @@ proc create_carot_design {} {
     set dest [file join $proj ${name}.srcs sources_1 bd riscv]
     set mig [file join $dest ip riscv_mig_7series_0_0]
     file mkdir $dest
-    file copy -force [file join $root hardware ip] $dest
+    foreach xci [glob -directory [file join $root hardware ip] */*.xci] {
+        set ip [file join $dest ip [file tail [file dirname $xci]]]
+        file mkdir $ip
+        file copy -force $xci $ip
+    }
     file mkdir $mig
     file copy -force [file join $board carot riscv.bd] $dest
     foreach file {board.prj mig_a.prj} {file copy -force [file join $board carot $file] $mig}

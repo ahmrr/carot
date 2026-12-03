@@ -13,8 +13,8 @@ proc build_carot {} {
             reset_run $run
         }
     }
-    set rocket [get_runs riscv_RocketChip_0_synth_1]
-    if {![string match "*Complete*" [get_property STATUS $rocket]]} {
+    set rocket [get_runs -quiet riscv_RocketChip_0_synth_1]
+    if {[llength $rocket] && ![string match "*Complete*" [get_property STATUS $rocket]]} {
         launch_runs $rocket -jobs 1
         wait_on_run $rocket
         if {![string match "*Complete*" [get_property STATUS $rocket]]} {
