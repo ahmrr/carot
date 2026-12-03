@@ -113,13 +113,19 @@ class Build:
             shutil.copy2(generated / name, self.out / name)
         shutil.copy2(self.soc / "bootrom/bootrom.elf", self.out / "bootrom.elf")
 
-    def fpga(self):
+    def vivado(self, script):
         env = dict(os.environ, CAROT_SOC=str(self.soc), CAROT_ROOT=str(ROOT),
                    CAROT_OUT=str(self.out), XILINX_LOCAL_USER_DATA="no")
         target = self.work / "vivado"
         target.mkdir(exist_ok=True)
-        run(["vivado", "-mode", "batch", "-nojournal", "-log", "build.log",
-             "-source", ROOT / "hardware/build.tcl"], target, env)
+        run(["vivado", "-mode", "batch", "-nojournal", "-log", script + ".log",
+             "-source", ROOT / "hardware" / (script + ".tcl")], target, env)
+
+    def design(self):
+        self.vivado("design")
+
+    def fpga(self):
+        self.vivado("build")
 
     def enclave(self):
         from enclave import build_enclave
@@ -132,7 +138,7 @@ class Build:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["firmware", "linux", "hdl", "fpga", "enclave", "image"])
+    parser.add_argument("phase", choices=["firmware", "linux", "hdl", "design", "fpga", "enclave", "image"])
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
     opts = parser.parse_args()

@@ -11,7 +11,7 @@ On the original Ubuntu 22.04 workstation, source the Vivado 2023.2 environment a
 ```sh
 python3 tools/sources.py init
 /usr/bin/cmake -S . -B build -G Ninja
-/usr/bin/cmake --build build --target carot --parallel 2
+/usr/bin/cmake --build build --target carot --parallel 1
 ```
 
 The full target verifies the products in `build/out/`. A build can be resumed with the same command. Each native project builds in a private copy under `build/work/`. The source submodules retain their pinned revisions.

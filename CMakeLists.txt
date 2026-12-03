@@ -24,9 +24,9 @@ add_custom_target(prepare
   BYPRODUCTS "${source_state}"
   VERBATIM)
 function(carot_phase name)
-  cmake_parse_arguments(ARG "" "" "OUTPUTS;DEPENDS;FILES" ${ARGN})
+  cmake_parse_arguments(ARG "" "" "OUTPUTS;PRIVATE_OUTPUTS;DEPENDS;FILES" ${ARGN})
   set(stamp "${CMAKE_BINARY_DIR}/stamps/${name}")
-  set(outputs "")
+  set(outputs ${ARG_PRIVATE_OUTPUTS})
   foreach(file IN LISTS ARG_OUTPUTS)
     list(APPEND outputs "${out}/${file}")
   endforeach()
@@ -49,7 +49,9 @@ carot_phase(firmware OUTPUTS boot.elf)
 carot_phase(linux OUTPUTS Image keystone-driver.ko)
 carot_phase(hdl OUTPUTS bootrom.elf rocket.vhdl system-arty-a7-100t.v system-arty-a7-100t.dts)
 file(GLOB_RECURSE ip_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/hardware/ip/*.xci")
-carot_phase(fpga DEPENDS hdl OUTPUTS carot.bit carot.mcs timing.rpt drc.rpt FILES "${CMAKE_SOURCE_DIR}/hardware/build.tcl" ${ip_sources})
+carot_phase(design DEPENDS hdl FILES "${CMAKE_SOURCE_DIR}/hardware/design.tcl" ${ip_sources}
+  PRIVATE_OUTPUTS "${CMAKE_BINARY_DIR}/work/vivado/arty-a7-100t-riscv/arty-a7-100t-riscv.xpr")
+carot_phase(fpga DEPENDS design OUTPUTS carot.bit carot.mcs timing.rpt drc.rpt FILES "${CMAKE_SOURCE_DIR}/hardware/build.tcl")
 carot_phase(enclave OUTPUTS can.ke FILES "${tools}/isr.py" "${tools}/enclave.py"
   "${CMAKE_SOURCE_DIR}/apps/can/can.c" "${CMAKE_SOURCE_DIR}/apps/can/host.cpp" "${CMAKE_SOURCE_DIR}/apps/can/CMakeLists.txt")
 carot_phase(image DEPENDS linux firmware enclave OUTPUTS carot-sd.img FILES "${tools}/sdimage.py")

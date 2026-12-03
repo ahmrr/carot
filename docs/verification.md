@@ -13,6 +13,8 @@ The regenerated `rocket64b1` outputs below match the December 2024 Arty files by
 
 The archived February application provides a second independent check. Running the recovered encoder on its plain `can_noisr` ELF with the prototype key and the Keystone toolchain's `objcopy` reproduced the complete archived encoded `can` ELF. The packaged application in this repository is built from the bounded CAN source described in the [reconstruction notes](reconstruction.md).
 
+All 67 monitor source and build files under OpenSBI's `lib/utils/sm` match the late hardware checkout. Its 33 exported monitor headers also match. The packaged host runner was started under RV64 QEMU using the ELF loader and four shared libraries extracted from the new Debian SD image. The loader resolved every dependency and the runner returned its expected result for a missing argument list.
+
 ## Checks available in a new checkout
 
 - `/usr/bin/cmake --build build --target verify` builds the complete board and SD image. It checks the firmware's Keystone entry points, the 64-bit RISC-V binaries, the Linux module's version string against the kernel, and the enclave package's contents and launch arguments. It independently decodes the package's 16- and 32-bit instructions and compares them with the linked eapp. A host test feeds two eight-word updates, crosses a frame-read boundary, and checks both steering replies.

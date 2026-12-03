@@ -48,4 +48,4 @@ The platform's three upstream release assets are checked by SHA-256. To build of
 
 sbt and Coursier use `build/cache/sbt-boot/` and `build/cache/coursier/`. For offline use, prepopulate them with copies of a working sbt boot directory and Coursier v1 cache. A networked first build populates them through sbt. The archived Linux userspace identifies itself as Debian trixie/sid.
 
-`CAROT_JOBS` controls jobs inside native compiler builds. The outer CMake `--parallel` controls concurrent components. Vivado runs synthesis and implementation with one run launched at a time. Reports and the detailed Vivado project remain under the build directory.
+`CAROT_JOBS` controls jobs inside native compiler builds. The outer CMake `--parallel` controls concurrent components. For a 16 GiB workstation, use `--parallel 1` for the complete build. Vivado uses a single synthesis thread and launches one run at a time. The `design` target prepares the Vivado project. The `fpga` target uses that project and can retry failed runs while retaining completed IP runs. Reports and the detailed Vivado project remain under the build directory.
