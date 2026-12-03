@@ -36,3 +36,7 @@ Rocket exposes machine CSRs `misr` and `mkey`. Its instruction buffer applies th
 The build reads `config/isr-key` once for the firmware definition and uses the same value to encode the linked eapp's `.text` section. The runtime, runner, and loader retain their original instruction encoding. The archived key is a development constant. RSA-wrapped key loading and a separate fail-safe controller described in the paper have no identified implementation in these source trees.
 
 The CAN eapp retains the eight-word input, lane-fit calculation, and steering reply. Its receiver consumes each frame individually and carries the next frame into the next update. The Eyrie driver bounds transfers by frame capacity and keeps a pending second receive frame across calls. These changes preserve the normal protocol while removing the unsafe buffer handling from the demonstration. The new image installs the module and runnable package together under `/opt/carot`. The external CARLA CAN harness is outside this board build.
+
+## Research references
+
+Ahmer Raza and Zhenkai Zhang describe the architecture in *CAROT: A Secure RISC-V ECU with Trusted Execution and Moving Target Defense*. Ahmer Raza's Clemson University honors thesis, *carroot: A Secure Automotive ECU for Connected Vehicles*, is dated May 3, 2024 and documents an earlier version of the prototype.
