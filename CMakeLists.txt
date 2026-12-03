@@ -48,8 +48,21 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/carot-settings"
 carot_phase(firmware OUTPUTS boot.elf)
 carot_phase(linux OUTPUTS Image keystone-driver.ko)
 carot_phase(hdl OUTPUTS bootrom.elf rocket.vhdl system-arty-a7-100t.v system-arty-a7-100t.dts)
+option(CAROT_ORIGINAL_ROM "Synthesize the original FIRRTL boot ROM mux chain on a large-memory host" OFF)
+set(synthesis_rtl "${CMAKE_BINARY_DIR}/synthesis/system-arty-a7-100t.v")
+set(rom_options "")
+if(CAROT_ORIGINAL_ROM)
+  set(rom_options --original)
+endif()
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/rom-mode" CONTENT "${CAROT_ORIGINAL_ROM}\n")
+add_custom_command(OUTPUT "${synthesis_rtl}"
+  COMMAND ${python} "${tools}/rom.py" --build "${CMAKE_BINARY_DIR}" ${rom_options}
+  DEPENDS "${out}/system-arty-a7-100t.v" "${out}/bootrom.elf" "${tools}/rom.py" "${CMAKE_BINARY_DIR}/rom-mode"
+  VERBATIM)
+add_custom_target(synthesis-rtl DEPENDS "${synthesis_rtl}")
+add_dependencies(synthesis-rtl hdl)
 file(GLOB_RECURSE ip_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/hardware/ip/*.xci")
-carot_phase(design DEPENDS hdl FILES "${CMAKE_SOURCE_DIR}/hardware/design.tcl" ${ip_sources}
+carot_phase(design DEPENDS hdl FILES "${CMAKE_SOURCE_DIR}/hardware/design.tcl" "${synthesis_rtl}" ${ip_sources}
   PRIVATE_OUTPUTS "${CMAKE_BINARY_DIR}/work/vivado/arty-a7-100t-riscv/arty-a7-100t-riscv.xpr")
 carot_phase(fpga DEPENDS design OUTPUTS carot.bit carot.mcs timing.rpt drc.rpt FILES "${CMAKE_SOURCE_DIR}/hardware/build.tcl")
 carot_phase(enclave OUTPUTS can.ke FILES "${tools}/isr.py" "${tools}/enclave.py"
@@ -58,7 +71,7 @@ carot_phase(image DEPENDS linux firmware enclave OUTPUTS carot-sd.img FILES "${t
 add_custom_target(verify COMMAND ${python} "${tools}/verify.py" --build "${CMAKE_BINARY_DIR}" VERBATIM)
 add_dependencies(verify fpga image)
 add_custom_target(rtl-test COMMAND ${python} "${tools}/verify.py" --build "${CMAKE_BINARY_DIR}" --only rtl VERBATIM)
-add_dependencies(rtl-test hdl)
+add_dependencies(rtl-test synthesis-rtl)
 add_custom_target(qemu-test COMMAND ${python} "${CMAKE_SOURCE_DIR}/tests/linux_guest.py" --build "${CMAKE_BINARY_DIR}" VERBATIM)
 add_dependencies(qemu-test image)
 add_custom_target(carot ALL)

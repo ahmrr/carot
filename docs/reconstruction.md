@@ -23,6 +23,8 @@ The SoC gitlink also pins the Scala generator dependencies and Ethernet RTL. `to
 
 The saved project contains an AXI Quad SPI instance, five CAN interface pins, and a 64 KiB MMIO window at `0x60040000`. The upstream Arty generation script predates the CAN changes. This reconstruction uses the saved block design, its IP customization files, both MIG project inputs, the Arty constraints, and newly generated Rocket RTL. Vivado recreates its own wrappers, IP products and checkpoints.
 
+FIRRTL expresses the boot ROM lookup as 8,191 chained comparisons. The default Vivado input represents the same asynchronous lookup as an initialized distributed ROM, with the original address wires and TileLink signals. The build preserves the generated Verilog alongside this synthesis input. See the [build environment](build.md) for the switch to synthesize the historical form.
+
 The ROM pulls SHA3 and Ed25519 sources and prototype key headers from the pinned Keystone boot ROM. After loading `boot.elf` it measures the monitor and puts the endorsement data in the expected DRAM region. The firmware's board initializer passes the device tree to the monitor. The SPI node has `status = "disabled"` and `secure-status = "okay"`. Eyrie claims the device, maps its registers, and uses its polled SPI/MCP25625 driver.
 
 The effective monitor lived inside the hardware checkout under `opensbi/lib/utils/sm`. It contains ISR and device changes absent from the standalone Keystone SM copy. The build first patches Keystone's monitor, copies it into OpenSBI, then reconstructs the separate exported header tree. Two exported headers differed from their internal counterparts in the archived build. The platform uses OpenSBI v1.4 as recorded in Git and the version header.

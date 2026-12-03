@@ -3,6 +3,7 @@ proc create_carot_design {} {
     if {[version -short] ne "2023.2"} {error "This block design requires Vivado 2023.2"}
     set root $::env(CAROT_ROOT)
     set soc $::env(CAROT_SOC)
+    set synthesis_rtl [file normalize [file join $::env(CAROT_OUT) .. synthesis system-arty-a7-100t.v]]
     set vivado_board_name arty-a7-100t
     set name arty-a7-100t-riscv
     set proj [file normalize [file join [pwd] $name]]
@@ -20,7 +21,7 @@ proc create_carot_design {} {
     set previous [pwd]
     cd [file join $soc workspace rocket64b1]
     add_files -norecurse -fileset $source_fileset [list \
-        rocket.vhdl system-arty-a7-100t.v ../../uart/uart.v ../../sdc/sd_defines.h \
+        rocket.vhdl $synthesis_rtl ../../uart/uart.v ../../sdc/sd_defines.h \
         ../../sdc/axi_sdc_controller.v ../../sdc/sd_cmd_master.v ../../sdc/sd_cmd_serial_host.v \
         ../../sdc/sd_data_master.v ../../sdc/sd_data_serial_host.v \
         ../../vhdl-wrapper/src/net/largest/riscv/vhdl/bscan2jtag.vhdl \

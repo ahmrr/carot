@@ -12,6 +12,7 @@ import tempfile
 import uuid
 
 from build import ASSETS
+from rom import rom_bytes
 from sources import ROOT, revisions
 from sdimage import ROOT_UUID
 
@@ -188,11 +189,19 @@ def verify_fpga(build):
 
 
 def verify_rtl(build):
-    with tempfile.TemporaryDirectory(prefix="ibuf-", dir=build) as tmp:
-        subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", "2", "-MAKEFLAGS", "OBJCACHE=",
-                        "--top-module", "IBuf",
-                        "--Mdir", tmp, build / "out/system-arty-a7-100t.v", ROOT / "tests/ibuf.cpp"], check=True)
-        subprocess.run([Path(tmp) / "VIBuf"], check=True)
+    with tempfile.TemporaryDirectory(prefix="rtl-test-", dir=build) as tmp:
+        tmp = Path(tmp)
+        expected = tmp / "rom.bin"
+        expected.write_bytes(rom_bytes(build))
+        name = "system-arty-a7-100t.v"
+        for top, rtl, test, args in [
+            ("IBuf", build / "out" / name, "ibuf.cpp", []),
+            ("TLROM", build / "synthesis" / name, "bootrom.cpp", [expected]),
+        ]:
+            model = tmp / top
+            subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", "2", "-MAKEFLAGS", "OBJCACHE=",
+                            "--top-module", top, "--Mdir", model, rtl, ROOT / "tests" / test], check=True)
+            subprocess.run([model / ("V" + top), *args], cwd=model, check=True)
 
 
 if __name__ == "__main__":

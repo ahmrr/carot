@@ -10,6 +10,14 @@ proc build_carot {} {
             reset_run $run
         }
     }
+    set rocket [get_runs riscv_RocketChip_0_synth_1]
+    if {![string match "*Complete*" [get_property STATUS $rocket]]} {
+        launch_runs $rocket -jobs 1
+        wait_on_run $rocket
+        if {![string match "*Complete*" [get_property STATUS $rocket]]} {
+            error "Rocket synthesis failed: [get_property STATUS $rocket]"
+        }
+    }
     set impl [get_runs impl_1]
     if {[get_property PROGRESS $impl] ne "100%" || ![string match "write_bitstream Complete*" [get_property STATUS $impl]]} {
         launch_runs impl_1 -to_step write_bitstream -jobs 1

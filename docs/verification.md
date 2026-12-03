@@ -15,12 +15,16 @@ The archived February application provides a second independent check. Running t
 
 All 67 monitor source and build files under OpenSBI's `lib/utils/sm` match the late hardware checkout. Its 33 exported monitor headers also match. The packaged host runner was started under RV64 QEMU using the ELF loader and four shared libraries extracted from the new Debian SD image. The loader resolved every dependency and the runner returned its expected result for a missing argument list.
 
+## Fresh-clone build
+
+A separate clone initialized all 15 required gitlinks from local mirrors of the pinned repositories. From an empty build directory it built OpenSBI and U-Boot, the Linux kernel and module, the SDK, Eyrie, the CAN package, and the SD image. It used the installed compilers and the checksummed initrd and Debian root filesystem. The package and image checks passed, QEMU booted the resulting system, and the clone's Git working tree stayed clean. The archived project worktrees and their generated binaries were outside this build.
+
 ## Checks available in a new checkout
 
 - `/usr/bin/cmake --build build --target verify` builds the complete board and SD image. It checks the firmware's Keystone entry points, the 64-bit RISC-V binaries, the Linux module's version string against the kernel, and the enclave package's contents and launch arguments. It independently decodes the package's 16- and 32-bit instructions and compares them with the linked eapp. A host test feeds two eight-word updates, crosses a frame-read boundary, and checks both steering replies.
 - The SD verification reads the MBR and ext4 UUID and extracts files from both partitions. It compares the embedded firmware, kernel, module, and enclave package with the build outputs. It checks the initrd against its release checksum and the boot menu against the root filesystem UUID.
 - FPGA verification checks the Arty part in the bitstream, the flash image's Intel HEX addresses and checksums, routed timing, and design-rule violations. It compares the flash bytes at address zero with the complete bitstream configuration payload. The full reports are `build/out/timing.rpt` and `build/out/drc.rpt`.
-- `/usr/bin/cmake --build build --target rtl-test` runs the optional Verilator test on the actual generated IBuf. With ISR enabled and disabled, it checks ordinary RV64 and compressed instructions, including expansion and preservation of the adjacent halfword. This check passed with Verilator 5.020.
+- `/usr/bin/cmake --build build --target rtl-test` runs the optional Verilator tests. On the generated IBuf it checks ordinary RV64 and compressed instructions with ISR enabled and disabled, including expansion and preservation of the adjacent halfword. On the boot ROM supplied to Vivado it compares all 8,192 words with the linked ROM, appended device tree, and zero padding. It also exercises the address mirroring and TileLink response signals.
 - `/usr/bin/cmake --build build --target qemu-test` boots the rebuilt Linux kernel with the SD image attached read-only. Under QEMU 6.2.0 on the generic RV64 virt machine, Debian mounted, `insmod` loaded the rebuilt module, and `/dev/keystone_enclave` appeared. QEMU supplies its generic OpenSBI for this check. The console transcript is `build/qemu-linux.log`.
 
 After a partial build, `python3 tools/verify.py --build build --only software` checks the firmware, Linux and enclave artifacts. Use `--only image`, `--only enclave`, or `--only fpga` to check just that product.
