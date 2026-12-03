@@ -12,7 +12,7 @@
 	url = https://github.com/Digilent/vivado-library.git
 [submodule "riscv-gnu-toolchain"]
 	path = toolchains/riscv-gnu-toolchain
-	url = https://github.com/riscv/riscv-gnu-toolchain
+	url = https://github.com/riscv-collab/riscv-gnu-toolchain.git
 [submodule "glibc-2.37"]
 	path = toolchains/glibc-2.37
 	url = https://sourceware.org/git/glibc.git
