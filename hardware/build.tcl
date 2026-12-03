@@ -4,6 +4,9 @@ proc build_carot {} {
     set name arty-a7-100t-riscv
     open_project [file join [pwd] $name ${name}.xpr]
     set_param general.maxThreads 1
+    if {![llength [get_runs -quiet riscv_RocketChip_0_synth_1]]} {
+        create_ip_run [get_files riscv.bd]
+    }
     foreach run [get_runs] {
         if {[regexp -nocase {error|failed|canceled} [get_property STATUS $run]] ||
             [file exists [file join [get_property DIRECTORY $run] .vivado.error.rst]]} {
