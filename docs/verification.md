@@ -21,6 +21,7 @@ All 67 monitor source and build files under OpenSBI's `lib/utils/sm` match the l
 - The SD verification reads the MBR and ext4 UUID and extracts files from both partitions. It compares the embedded firmware, kernel, module, and enclave package with the build outputs. It checks the initrd against its release checksum and the boot menu against the root filesystem UUID.
 - FPGA verification checks the Arty part in the bitstream, the flash image's Intel HEX records and checksums, routed timing, and design-rule violations. The full reports are `build/out/timing.rpt` and `build/out/drc.rpt`.
 - `/usr/bin/cmake --build build --target rtl-test` runs the optional Verilator test on the actual generated IBuf. With ISR enabled and disabled, it checks ordinary RV64 and compressed instructions, including expansion and preservation of the adjacent halfword. This check passed with Verilator 5.020.
+- `/usr/bin/cmake --build build --target qemu-test` boots the rebuilt Linux kernel with the SD image attached read-only. Under QEMU 6.2.0 on the generic RV64 virt machine, Debian mounted, `insmod` loaded the rebuilt module, and `/dev/keystone_enclave` appeared. QEMU supplies its generic OpenSBI for this check. The console transcript is `build/qemu-linux.log`.
 
 After a partial build, `python3 tools/verify.py --build build --only software` checks the firmware, Linux and enclave artifacts. Use `--only image`, `--only enclave`, or `--only fpga` to check just that product.
 
