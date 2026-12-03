@@ -9,18 +9,19 @@ set(CAROT_ASSET_DIR "${CMAKE_BINARY_DIR}/assets" CACHE PATH "Checksummed release
 set(CAROT_LINUX_CROSS "" CACHE STRING "OpenSBI, U-Boot and Linux compiler prefix")
 set(CAROT_SDK_CROSS "" CACHE STRING "Keystone compiler prefix")
 set(CAROT_DRIVER_CROSS "" CACHE STRING "Linux module compiler prefix")
-set(work "${CMAKE_BINARY_DIR}/work")
 set(out "${CMAKE_BINARY_DIR}/out")
+set(source_state "${CMAKE_BINARY_DIR}/carot-source-state")
 set(tools "${CMAKE_SOURCE_DIR}/tools")
 set(python "${Python3_EXECUTABLE}" -B)
 set(env "${CMAKE_COMMAND}" -E env "CAROT_CMAKE=${CMAKE_COMMAND}" "CAROT_ASSET_DIR=${CAROT_ASSET_DIR}"
         "CAROT_LINUX_CROSS=${CAROT_LINUX_CROSS}" "CAROT_SDK_CROSS=${CAROT_SDK_CROSS}"
         "CAROT_DRIVER_CROSS=${CAROT_DRIVER_CROSS}")
 
-# The preparer compares gitlinks and patch contents. An unchanged check preserves all native build products.
+# Keep Ninja's declared output outside the private tree that the preparer creates and replaces.
 add_custom_target(prepare
   COMMAND ${python} "${tools}/sources.py" stage --build "${CMAKE_BINARY_DIR}"
-  BYPRODUCTS "${work}/.carot-sources"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/work/.carot-sources" "${source_state}"
+  BYPRODUCTS "${source_state}"
   VERBATIM)
 function(carot_phase name)
   cmake_parse_arguments(ARG "" "" "OUTPUTS;DEPENDS;FILES" ${ARGN})
@@ -37,7 +38,7 @@ function(carot_phase name)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/stamps"
     COMMAND ${env} ${python} "${tools}/build.py" ${name} --build "${CMAKE_BINARY_DIR}" --jobs "${CAROT_JOBS}"
     COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
-    DEPENDS "${work}/.carot-sources" "${tools}/build.py" "${CMAKE_BINARY_DIR}/carot-settings" ${deps} ${ARG_FILES}
+    DEPENDS "${source_state}" "${tools}/build.py" "${CMAKE_BINARY_DIR}/carot-settings" ${deps} ${ARG_FILES}
     VERBATIM)
   add_custom_target(${name} DEPENDS "${stamp}" ${outputs})
   add_dependencies(${name} prepare ${ARG_DEPENDS})
