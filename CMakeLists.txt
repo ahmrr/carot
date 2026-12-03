@@ -74,5 +74,7 @@ add_custom_target(rtl-test COMMAND ${python} "${tools}/verify.py" --build "${CMA
 add_dependencies(rtl-test synthesis-rtl)
 add_custom_target(qemu-test COMMAND ${python} "${CMAKE_SOURCE_DIR}/tests/linux_guest.py" --build "${CMAKE_BINARY_DIR}" VERBATIM)
 add_dependencies(qemu-test image)
+add_custom_target(archive-check COMMAND ${python} "${tools}/verify.py" --build "${CMAKE_BINARY_DIR}" --only archive VERBATIM)
+add_dependencies(archive-check fpga)
 add_custom_target(carot ALL)
 add_dependencies(carot verify)

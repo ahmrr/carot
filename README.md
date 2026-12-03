@@ -27,6 +27,7 @@ The full target verifies the products in `build/out/`. A build can be resumed wi
 | `verify` | Checks the generated artifacts and reads the packaged files back from the SD image |
 | `rtl-test` | Simulates Rocket's instruction buffer and every boot ROM word with Verilator |
 | `qemu-test` | Boots Linux from the generated SD root and loads the Keystone module on QEMU virt |
+| `archive-check` | Compares rebuilt hardware and flash contents with the December prototype's recorded checksums |
 
 For a software-only build, use `--target image`. For a quick build of the application and runtime, use `--target enclave`. To print the hardware and software dependency commits, run `python3 tools/sources.py pins`.
 

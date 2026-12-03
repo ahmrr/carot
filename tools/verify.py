@@ -133,7 +133,7 @@ def verify_image(build):
     print("SD partition table, root UUID, boot files, kernel module and enclave package passed")
 
 
-def verify_flash(bit_path, mcs_path):
+def configuration_payload(bit_path):
     bit = bit_path.read_bytes()
     pos = 2 + int.from_bytes(bit[:2], "big")
     check(bit[pos:pos+2] == b"\x00\x01", "Invalid Xilinx bitstream header")
@@ -149,6 +149,11 @@ def verify_flash(bit_path, mcs_path):
     size = int.from_bytes(bit[pos+1:pos+5], "big")
     payload = memoryview(bit)[pos+5:]
     check(size == len(payload) and 0 < size <= 16*1024*1024, "Invalid flash payload size")
+    return payload
+
+
+def verify_flash(bit_path, mcs_path):
+    payload = configuration_payload(bit_path)
     base, written, ended = 0, 0, False
     with mcs_path.open() as stream:
         for line in stream:
@@ -168,7 +173,26 @@ def verify_flash(bit_path, mcs_path):
             else:
                 check(kind == 1 and address == 0 and not data, "Unexpected MCS record type")
                 ended = True
-    check(ended and written == size, "Incomplete flash image")
+    check(ended and written == len(payload), "Incomplete flash image")
+
+
+def verify_archive(build):
+    out = build / "out"
+    expected = {
+        "system-arty-a7-100t.v": "be282ac801725ea700eca88b70ced2ca6a39927f02b076128b1d97b90605ab3e",
+        "rocket.vhdl": "f7f435fdeecfe4679918b8dbf1ee2f40d3f148c42ebd2e1ecb59441675084c18",
+        "system-arty-a7-100t.dts": "117786e58bef25babdce13519e2ae08dacae8ef2946795503bab68ab329b5d9b",
+        "carot.mcs": "b8e1395126bbc781f2d648d80fdf85f252f4c1f04653b9e04ed4ca7ab90edd56",
+    }
+    for name, digest in expected.items():
+        check(hashlib.sha256((out/name).read_bytes()).hexdigest() == digest, f"{name} differs from December 2024")
+    code = elf_sections((out/"bootrom.elf").read_bytes())[".text"]
+    check(hashlib.sha256(code).hexdigest() == "0e5576f3f956a3c82b6a527e7776e7649eddb76dea461a44860f6ff2b1ceaa9a",
+          "Boot ROM executable section differs from December 2024")
+    chip = configuration_payload(out/"carot.bit")
+    check(hashlib.sha256(chip).hexdigest() == "31edd5a3652bbe67330911ebbffa4b721aa30892405e8c24b03bfc871c8353c5",
+          "FPGA configuration payload differs from December 2024")
+    print("Rocket RTL, board DTS, boot ROM code, FPGA configuration and flash image match December 2024")
 
 
 def verify_fpga(build):
@@ -185,6 +209,13 @@ def verify_fpga(build):
     drc = (out/"drc.rpt").read_text()
     check(bool(drc.strip()) and not re.search(r'\|\s*(?:Error|Critical Warning)\s*\|', drc),
           "Review Vivado errors in drc.rpt")
+    impl = build / "work/vivado/arty-a7-100t-riscv/arty-a7-100t-riscv.runs/impl_1"
+    route = (impl/"riscv_wrapper_route_status.rpt").read_text()
+    check(re.search(r"# of nets with routing errors\.+\s*:\s*0\s*:", route), "Vivado routing errors")
+    skew = (impl/"riscv_wrapper_bus_skew_routed.rpt").read_text()
+    slacks = re.findall(r"^Slack \(([^)]+)\)\s*:\s*([-\d.]+)ns", skew, re.M)
+    check(slacks and all(status == "MET" and float(ns) >= 0 for status, ns in slacks),
+          "See the routed bus skew report")
     print("Boot ROM, Rocket RTL, board configuration, bitstream, MCS, timing and DRC passed")
 
 
@@ -207,10 +238,10 @@ def verify_rtl(build):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=ROOT/"build")
-    parser.add_argument("--only", choices=["fpga", "image", "software", "enclave", "rtl"])
+    parser.add_argument("--only", choices=["fpga", "image", "software", "enclave", "rtl", "archive"])
     args = parser.parse_args()
     revisions()
     parts = {"fpga": verify_fpga, "image": verify_image, "software": verify_software,
-             "enclave": verify_enclave, "rtl": verify_rtl}
+             "enclave": verify_enclave, "rtl": verify_rtl, "archive": verify_archive}
     for action in ([args.only] if args.only else ["software", "image", "fpga"]):
         parts[action](args.build.resolve())
